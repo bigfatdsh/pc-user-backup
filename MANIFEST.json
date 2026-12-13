@@ -1,0 +1,148 @@
+{
+  "generatedAt": "2026-12-13T09:42:07.031Z",
+  "dsh": {
+    "version": "0.3.0-rc.1"
+  },
+  "policy": "only-enabled（未启用的插件一个字节都不入档）",
+  "profile": {
+    "packageJson": "profile/package.json",
+    "patch": "profile/cordis.patch.yml",
+    "bundles": [
+      "@deepseek-ai/dsh-base",
+      "@deepseek-ai/dsh-web-app",
+      "@deepseek-ai/dsh-desktop-host",
+      "dsh-exec-optimizer",
+      "@alanzhao/dsh-memory-lite",
+      "dsh-tool-token-optimizer",
+      "dsh-session-cost",
+      "dsh-cookie-guard",
+      "dsh-context",
+      "dsh-whale-widget",
+      "dsh-pet",
+      "dsh-pet-bibo-voice",
+      "@local/dsh-task-progress",
+      "dsh-custom-skill",
+      "dsh-univer-turbo",
+      "dsh-univer-office"
+    ]
+  },
+  "plugins": [
+    {
+      "name": "@alanzhao/dsh-memory-lite",
+      "version": "2.1.0",
+      "kind": "local",
+      "path": "plugins/local/alanzhao__dsh-memory-lite/",
+      "files": 89
+    },
+    {
+      "name": "@local/dsh-task-progress",
+      "version": "0.4.1",
+      "kind": "local",
+      "path": "plugins/local/local__dsh-task-progress/",
+      "files": 20
+    },
+    {
+      "name": "dsh-context",
+      "version": "0.94.0",
+      "kind": "registry",
+      "path": "plugins/registry/dsh-context-0.94.0.tgz",
+      "bytes": 482144,
+      "sha256": "4ecbb8285ac129baef0522e01be384fb5ff86abc030f05150d10d527e4aacb91"
+    },
+    {
+      "name": "dsh-cookie-guard",
+      "version": "1.0.0",
+      "kind": "local",
+      "path": "plugins/local/dsh-cookie-guard/",
+      "files": 8
+    },
+    {
+      "name": "dsh-custom-skill",
+      "version": "0.2.1",
+      "kind": "local",
+      "path": "plugins/local/dsh-custom-skill/",
+      "files": 28
+    },
+    {
+      "name": "dsh-exec-optimizer",
+      "version": "1.1.0",
+      "kind": "local",
+      "path": "plugins/local/dsh-exec-optimizer/",
+      "files": 20
+    },
+    {
+      "name": "dsh-pet",
+      "version": "0.4.14",
+      "kind": "registry",
+      "split": true,
+      "parts": [
+        {
+          "path": "plugins/registry/dsh-pet-0.4.14.tgz.part1",
+          "bytes": 34603008,
+          "sha256": "2a454928c7a3f926fd1cfc12e648d52c28ea5422ce647c33aa1912ff7c24d808"
+        },
+        {
+          "path": "plugins/registry/dsh-pet-0.4.14.tgz.part2",
+          "bytes": 34603008,
+          "sha256": "ca54547a9312c21a67db21cf3c7a4efda7bb2075f86eeb9af64a0bc8d528a97f"
+        },
+        {
+          "path": "plugins/registry/dsh-pet-0.4.14.tgz.part3",
+          "bytes": 1282205,
+          "sha256": "e44f5f481f39944a9c0bad760d012ef1b3534f7f0562bd4310cb4e9dfc34cd1d"
+        }
+      ]
+    },
+    {
+      "name": "dsh-pet-bibo-voice",
+      "version": "0.1.1",
+      "kind": "local",
+      "path": "plugins/local/dsh-pet-bibo-voice/",
+      "files": 11
+    },
+    {
+      "name": "dsh-session-cost",
+      "version": "1.1.0",
+      "kind": "local",
+      "path": "plugins/local/dsh-session-cost/",
+      "files": 14
+    },
+    {
+      "name": "dsh-tool-token-optimizer",
+      "version": "1.1.0",
+      "kind": "local",
+      "path": "plugins/local/dsh-tool-token-optimizer/",
+      "files": 38
+    },
+    {
+      "name": "dsh-univer-office",
+      "version": "0.7.0-dsh030.1",
+      "kind": "fork",
+      "upstream": "0.7.0",
+      "base": "plugins/registry/dsh-univer-office-0.7.0.tgz",
+      "overlay": "plugins/forks/dsh-univer-office/package.json",
+      "recipe": [
+        "解包 base 归档",
+        "用 overlay 覆盖 package.json",
+        "在 fork 目录里 pnpm install --prod",
+        "plugin_manager install_bundle target=<fork 目录>"
+      ]
+    },
+    {
+      "name": "dsh-univer-turbo",
+      "version": "1.1.0",
+      "kind": "local",
+      "path": "plugins/local/dsh-univer-turbo/",
+      "files": 21
+    },
+    {
+      "name": "dsh-whale-widget",
+      "version": "0.4.2",
+      "kind": "registry",
+      "path": "plugins/registry/dsh-whale-widget-0.4.2.tgz",
+      "bytes": 5706702,
+      "sha256": "2368de8192c4ba28682a6344f78ace11cb41bac397c13981e36dfca49c0ebc78"
+    }
+  ],
+  "skippedCount": 3
+}

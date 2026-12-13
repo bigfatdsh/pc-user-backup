@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Request progress",
+    "description": "A slim bar above the composer: it follows the todo list's completion ratio when the agent keeps one, and falls back to the session's average turn duration when it does not. Nothing is shown while idle.",
+    "detail": "docs/DETAIL.en.md"
+  }
+}

@@ -1,0 +1,134 @@
+# Your patch layer for this dsh profile, applied after every bundle layer:
+# a top-level YAML array of loader patch entries (id-targeted config
+# overrides, disables, and insert lists; `!!js` expressions allowed).
+- id: agent-default-model
+ name: "@deepseek-ai/dsh-agent-default-model"
+ config:
+ provider: deepseek-account
+ model: deepseek-flash
+ reasoningEffort: max
+- id: ui-settings-account
+ name: "@deepseek-ai/dsh-client-ui-settings-account"
+ config:
+ version: 1
+ step: done
+ purpose: null
+ process: standard
+ completion: skipped
+ usage: compact
+ developerTools: false
+- id: ui-chat
+ name: "@deepseek-ai/dsh-client-ui-chat"
+ config:
+ transcriptView: standard
+ performanceUsage: compact
+- id: ui-settings
+ name: "@deepseek-ai/dsh-client-ui-settings"
+ config:
+ enabled: false
+
+# ── 阿里云百炼工作空间：独立 provider 路由 ─────────────────────────────────────
+# 关键：`llm-pi-ai` 这一行 **dsh-base 里已经挂好了**（dormant，零路由），不需要也不应该
+# 再 insert —— 重复 id 会被 loader 丢弃。正确做法是按 id 覆盖它的 config，把百炼工作空间
+# 作为一个 provider 路由喂进去（就相当于「设置 → 模型」页面写的那份配置）。
+# 内置 llm-deepseek 保持官方端点与默认目录，不动。
+# key 只出现引用名，实际值在 ~/.dsh/.credentials.yaml 的 refs: ALIYUN_MAAS_API_KEY。
+# 走 compatible-mode（OpenAI Chat）：Anthropic 兼容端点按 id 拼上游 URL，带斜杠的 id
+# （如 MiniMax/MiniMax-M4）会 400 url error。
+- id: llm-pi-ai
+ config:
+ providers:
+ aliyun-maas:
+ displayName: 阿里云百炼
+ api: openai-completions
+ baseURL: https://ws-9d92sh85v0vvzucv.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
+ apiKeyEnv: ALIYUN_MAAS_API_KEY
+ models:
+ - id: qwen4-max
+ name: Qwen4-Max
+ contextWindow: 1000000
+ maxTokens: 131072
+ input:
+ - text
+ - image
+ - id: MiniMax/MiniMax-M4
+ name: MiniMax-M4
+ contextWindow: 1000000
+ maxTokens: 131072
+ input:
+ - text
+ - image
+ disabled: false
+
+# >>> windows-edition
+# ── Windows 桌面适配层 ───────────────────────────────────────────────────────
+# Layer ownership (one owner per stage; see README «分层»):
+# tool results -> tool-token-optimizer (exec-optimizer resultCap OFF)
+# univer_* -> univer-turbo (maxInlineChars <= tto budget)
+# memory -> memory-lite (per-workspace peers)
+# transport -> cookie-guard
+# observability -> session-cost / context / whale-widget / pet
+- id: exec-optimizer
+ name: dsh-exec-optimizer
+ config:
+ parallelDefault: true
+ retryDefault: true
+ resultCapDefault: false
+ jsonCompactDefault: true
+ cacheSafeDefault: true
+ repeatGuardDefault: true
+ lazyToolsDefault: false
+ autoCompactDefault: false
+ resultCapChars: 8192
+ autoCompactTokens: 300000
+ repeatStopAfter: 4
+ lazyCore: ""
+ persist: true
+ log: false
+- id: memory-lite
+ name: "@alanzhao/dsh-memory-lite"
+ config:
+ defaultPeer: dsh-desktop
+ extraction:
+ windowTurns: 80
+ idleTimeoutMin: 45
+ tools:
+ schemaMinimal: true
+- id: tool-token-optimizer
+ name: dsh-tool-token-optimizer
+ config:
+ inlineChars: 2000
+ triggerRatio: 1
+ importantBudgetRatio: 0.4
+ headRatio: 0.55
+ tailRatio: 0.35
+ minTailChars: 300
+ toolBudgets:
+ read: 4000
+ skipTools:
+ - retry_tool
+ - load_tools
+ logSavings: false
+ recovery: spill
+ recoveryTtlHours: 168
+ recoveryMaxMB: 512
+- id: univer-turbo
+ name: dsh-univer-turbo
+ config:
+ collapseTools: true
+ facadeName: univer
+ compactResults: true
+ maxInlineChars: 1200
+ maxArrayItems: 40
+ maxStringChars: 240
+ pruneEmpty: true
+ maxDepth: 8
+ memoizeReads: true
+ memoPayloadChars: 600
+ screenshotBudget: 8
+ dedupeImages: true
+ defaultScreenshotScale: 0
+ readConcurrency: 2
+ writeCostHint: true
+ pptLayoutHint: true
+ debug: false

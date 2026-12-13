@@ -1,0 +1,66 @@
+{
+  "name": "@local/dsh-task-progress",
+  "version": "0.4.1",
+  "private": true,
+  "type": "module",
+  "description": "Harness Web UI 插件：发请求后，在输入框上方显示这次请求大约完成到几成——有任务清单时按清单算，没有时按会话平均耗时估计。",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "progress",
+    "request"
+  ],
+  "license": "MIT",
+  "icon": "icon.svg",
+  "engines": {
+    "dsh": ">=0.2.2-rc.1"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon.svg": "./icon.svg",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "docs",
+    "tools",
+    "test",
+    "ci",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
+    "score": "node tools/evaluate.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "author": "bigfatdsh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bigfatdsh/dsh-task-progress.git"
+  },
+  "homepage": "https://github.com/bigfatdsh/dsh-task-progress#readme",
+  "bugs": {
+    "url": "https://github.com/bigfatdsh/dsh-task-progress/issues"
+  }
+}

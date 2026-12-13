@@ -1,0 +1,41 @@
+{
+  "name": "dsh-profile-desktop",
+  "private": true,
+  "dependencies": {
+    "@alanzhao/dsh-memory-lite": "link:C:/Users/86133/.dsh/profiles/desktop/vendor/dsh-memory-lite",
+    "@local/dsh-task-progress": "link:C:/Users/86133/.dsh/profiles/desktop/vendor/dsh-task-progress",
+    "dsh-context": "0.94.0",
+    "dsh-cookie-guard": "link:C:/Users/86133/.dsh/profiles/desktop/vendor/dsh-cookie-guard",
+    "dsh-custom-skill": "link:C:/Users/86133/.dsh/src/dsh-custom-skill",
+    "dsh-exec-optimizer": "link:C:/Users/86133/.dsh/profiles/desktop/vendor/dsh-exec-optimizer",
+    "dsh-pet": "0.4.14",
+    "dsh-pet-bibo-voice": "link:C:/Users/86133/.dsh/profiles/desktop/vendor/dsh-pet-bibo-voice",
+    "dsh-session-cost": "link:C:/Users/86133/.dsh/profiles/desktop/vendor/dsh-session-cost",
+    "dsh-tool-token-optimizer": "link:C:/Users/86133/.dsh/profiles/desktop/vendor/dsh-tool-token-optimizer",
+    "dsh-univer-office": "link:C:/Users/86133/.dsh/src/dsh-univer-office",
+    "dsh-univer-turbo": "link:C:/Users/86133/.dsh/src/dsh-univer-turbo",
+    "dsh-whale-widget": "0.4.2"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app",
+        "@deepseek-ai/dsh-desktop-host",
+        "dsh-exec-optimizer",
+        "@alanzhao/dsh-memory-lite",
+        "dsh-tool-token-optimizer",
+        "dsh-session-cost",
+        "dsh-cookie-guard",
+        "dsh-context",
+        "dsh-whale-widget",
+        "dsh-pet",
+        "dsh-pet-bibo-voice",
+        "@local/dsh-task-progress",
+        "dsh-custom-skill",
+        "dsh-univer-turbo",
+        "dsh-univer-office"
+      ]
+    }
+  }
+}
