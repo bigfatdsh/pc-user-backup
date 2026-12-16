@@ -1,0 +1,56 @@
+{
+  "name": "dsh-computer-use-turbo",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Computer Use 模式加速插件：安全去掉被覆盖的批处理中间截图、同 turn 逐字节去重结果，并把无效果点击归因到坐标。",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "computer-use",
+    "gui-agent",
+    "latency",
+    "token"
+  ],
+  "license": "MIT",
+  "engines": {
+    "dsh": ">=0.3.0-rc.2 <0.4.0"
+  },
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./config": "./lib/config.js",
+    "./content": "./lib/content.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": [
+    "lib/index.js",
+    "lib/config.js",
+    "lib/content.js",
+    "lib/index.test.js",
+    "lib/__fixtures__",
+    "locale",
+    "cordis.patch.yml",
+    "README.md",
+    "DISTRIBUTION.md",
+    "WINDOWS.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test lib/index.test.js",
+    "pack": "pnpm pack"
+  },
+  "meta": {
+    "title": "Computer Use 加速 Computer Use Turbo",
+    "description": "GUI 会话省 token 与点击反馈：只丢掉会被后续观察覆盖的批处理中间帧（保留最后一张），同 turn 逐字节去重并在压缩/换 turn 时失效引用，无效果点击按 0–1000/像素口径归因。"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

@@ -61,9 +61,17 @@ function forwardArgs(args) {
   return out;
 }
 
-/** 人类可读的参数列表，用于报错。 */
-function describeArgs(op) {
-  return op === BATCH ? 'ops' : [ ...(OPS[op]?.required ?? []) ].join(', ');
+/**
+ * 人类可读的参数列表，用于报错。
+ *
+ * @param {string} op - 规范 op 名。
+ * @param {object|undefined} capabilities - 能力投影（可能为空）。
+ * @returns {string} `a, b` 形式的必填参数。
+ */
+function describeArgs(op, capabilities) {
+  if (op === BATCH) return 'ops';
+  const required = capabilities?.requiredByOp?.[op] ?? OPS[op]?.required ?? [];
+  return [ ...required ].join(', ');
 }
 
 /**
@@ -78,6 +86,9 @@ function describeArgs(op) {
  */
 export function createFacade(deps) {
   const { config, resolveTool, memo, log } = deps;
+  // 能力投影可以传对象（一次性快照）或函数（每次现取）。装配竞态下底层工具可能
+  // 还没注册完，用函数可以让「后到的那批参数」在真正调用时生效。
+  const capsOf = typeof deps.capabilities === 'function' ? deps.capabilities : () => deps.capabilities;
   const stats = {
     calls: 0,
     ops: 0,
@@ -92,6 +103,7 @@ export function createFacade(deps) {
     charsAfter: 0,
     errors: 0,
     localErrors: 0,
+    truncatedBatchSteps: 0,
   };
   /** 已投递过的截图张数（每个 agent 会话一份）。 */
   let imagesDelivered = 0;
@@ -172,11 +184,14 @@ export function createFacade(deps) {
       return textOnly(`ERROR unknown op "${String(args.op)}"; available: ${Object.keys(OPS).join(', ')}, ${BATCH}`, false, op);
     }
     const payload = forwardArgs(args);
-    const missing = (spec.required ?? []).filter((key) => payload[key] === undefined || payload[key] === null);
+    // 必填集合以**活体投影**为准：上游工具改了必填，本地校验立刻跟着改。
+    const capabilities = capsOf();
+    const required = capabilities?.requiredByOp?.[op] ?? spec.required ?? [];
+    const missing = required.filter((key) => payload[key] === undefined || payload[key] === null);
     if (missing.length > 0) {
       stats.localErrors += 1;
       return textOnly(
-        `ERROR ${op} requires: ${missing.join(', ')} (this op needs ${describeArgs(op)}; no remote call was made)`,
+        `ERROR ${op} requires: ${missing.join(', ')} (this op needs ${describeArgs(op, capabilities)}; no remote call was made)`,
         false,
         op,
       );
@@ -189,7 +204,26 @@ export function createFacade(deps) {
 
     const isScreenshot = op === 'screenshot';
     const force = args.force === true || outer.force === true;
+    // 默认缩放必须在算 key **之前**注入：否则「显式 scale」和「默认 scale」是两张
+    // 缓存/去重键，同一张图会被渲染两次。
+    if (isScreenshot && payload.scale === undefined && config.defaultScreenshotScale > 0) {
+      payload.scale = config.defaultScreenshotScale;
+    }
+    // `force` 的语义是「我确实需要它，别用缓存/预算挡我」——所以它绕过记忆化，
+    // 否则 force 会命中上一次的 "unchanged" 指针，等于没强制。
+    const bypassMemo = isScreenshot && force === true;
     const targetKey = isScreenshot ? memoKey('screenshot', payload) : undefined;
+    // 门面直接调用 `definition.execute`，不经过宿主的审批管线；`univer_worktree`
+    // 的 merge/discard 在插件里是 `tools/pre-execute` 的 ask。门面不能悄悄替用户
+    // 做这个决定，所以把它变成显式的 `force:true`（模型必须先问过用户）。
+    if (op === 'worktree' && (payload.action === 'merge' || payload.action === 'discard') && force !== true) {
+      stats.localErrors += 1;
+      return textOnly(
+        `ERROR worktree ${payload.action} changes review state and needs explicit user approval: ask the user, then call again with force:true (the facade cannot raise the host approval prompt).`,
+        false,
+        op,
+      );
+    }
     // 同一目标、文档未变 → 图片已经在上文里了，再投一遍纯属浪费。
     if (isScreenshot && config.dedupeImages && !force && capturedTargets.has(targetKey)) {
       stats.suppressedScreenshots += 1;
@@ -202,7 +236,7 @@ export function createFacade(deps) {
 
     // 写操作也计算 key：**失败**的写调用同样值得记住（见下面的 memoizeFailures）。
     const key = memoKey(op, payload);
-    if (op === 'svg' && memoOn) {
+    if (op === 'svg' && memoOn && !bypassMemo) {
       const hit = svgMemo.get(key);
       if (hit !== undefined) {
         stats.cached += 1;
@@ -210,11 +244,14 @@ export function createFacade(deps) {
         return cachedResult(op, hit.text);
       }
     }
-    if (memoOn && op !== 'svg') {
+    // 截图不走**成功结果**记忆化：它的去重语义由 `capturedTargets` 负责，而缓存命中
+    // 只会回一段没有图片的文本——比「同一目标已投递」的提示更没用。
+    // 失败结果例外：它不包含图片，复用一条确定性报错能省掉一次必然失败的渲染。
+    if (memoOn && op !== 'svg' && !bypassMemo) {
       const hit = memo.get(key);
       // 读操作的成果可以复用；写操作的**报错**可以复用（成功与否取决于文档状态，
       // 而任何一次成功的写都会让整张表失效）。写操作的成功结果绝不复用。
-      if (hit !== undefined && (spec.read || isErrorText(hit.text))) {
+      if (hit !== undefined && (isErrorText(hit.text) || (spec.read && !isScreenshot))) {
         stats.cached += 1;
         if (isErrorText(hit.text)) stats.cachedFailures += 1;
         return cachedResult(op, hit.text);
@@ -231,69 +268,66 @@ export function createFacade(deps) {
     }
 
     stats.ops += 1;
-    // 可选的默认缩放：截图是最贵的单项结果，像素数直接决定图片 token。
-    // 默认 0 = 不干预；用户显式设置后才生效，绝不偷偷改动视觉保真度。
-    if (isScreenshot && payload.scale === undefined && config.defaultScreenshotScale > 0) {
-      payload.scale = config.defaultScreenshotScale;
-    }
     let parts;
     let settle;
-    if (key !== undefined && memoOn && spec.read) {
+    if (key !== undefined && memoOn && spec.read && !bypassMemo && !isScreenshot) {
       flights.set(key, new Promise((resolve) => { settle = resolve; }));
     }
     try {
-      parts = await invoke(spec, definition, payload, exec, isScreenshot);
-    } catch (error) {
-      stats.errors += 1;
-      const text = formatError(op, error);
-      // 完全相同的失败调用不值得重跑：实测里 `Image batch exceeds … image-count limit`
-      // 连撞 3 次，每次烧掉 8 秒**和**一个完整往返（≈93,000 token 的上下文重发）。
-      // 超时/中断这类可能是瞬时的，不记；文档一变，整张表就失效。
-      if (memoOn && config.memoizeFailures && isStableFailure(error)) memo.set(key, text);
-      settle?.();
-      flights.delete(key);
-      return { parts: [{ type: 'text', text }], ok: false, tokens: estimateTokens(text), header: `${op} failed` };
-    }
-
-    if (spec.mutates === true) {
-      memo.invalidate();
-      capturedTargets = new Set();
-      // `svg` 只作废自己那一页；其它任何写（尤其 `execute`）都无法预知影响到哪一页，
-      // 所以整张编译缓存作废——宁可多编译一次，也不能让模型拿到过期结果。
-      if (op !== 'svg') {
-        svgMemo.invalidate();
-        svgKeysByTarget.clear();
+      try {
+        parts = await invoke(spec, definition, payload, exec, isScreenshot);
+      } catch (error) {
+        stats.errors += 1;
+        const text = boundErrorText(formatError(op, error));
+        // 完全相同的失败调用不值得重跑：实测里 `Image batch exceeds … image-count limit`
+        // 连撞 3 次，每次烧掉 8 秒**和**一个完整往返（≈93,000 token 的上下文重发）。
+        // 超时/中断这类可能是瞬时的，不记；文档一变，整张表就失效。
+        if (memoOn && config.memoizeFailures && isStableFailure(error)) memo.set(key, text);
+        return { parts: [{ type: 'text', text }], ok: false, tokens: estimateTokens(text), header: `${op} failed` };
       }
-    }
 
-    if (config.stripEcho) parts = stripEcho(parts, payload, stats);
-    const budget = budgetFor(op);
-    const compacted = compactContent(parts, {
-      budget,
-      hint: hintFor(op),
-      maxArrayItems: config.maxArrayItems,
-      maxStringChars: config.maxStringChars,
-      maxDepth: config.maxDepth,
-      pruneEmpty: config.pruneEmpty,
-    });
-    let finalParts = compacted.content;
-    let note = '';
-    if (isScreenshot) {
-      const result = applyScreenshotPolicy(finalParts, { force, targetKey });
-      finalParts = result.parts;
-      note = result.note;
+      if (spec.mutates === true) {
+        memo.invalidate();
+        capturedTargets = new Set();
+        // `svg` 只作废自己那一页；其它任何写（尤其 `execute`）都无法预知影响到哪一页，
+        // 所以整张编译缓存作废——宁可多编译一次，也不能让模型拿到过期结果。
+        if (op !== 'svg') {
+          svgMemo.invalidate();
+          svgKeysByTarget.clear();
+        }
+      }
+
+      if (config.stripEcho) parts = stripEcho(parts, payload, stats);
+      const budget = budgetFor(op);
+      const compacted = compactContent(parts, {
+        budget,
+        hint: hintFor(op),
+        maxArrayItems: config.maxArrayItems,
+        maxStringChars: config.maxStringChars,
+        maxDepth: config.maxDepth,
+        pruneEmpty: config.pruneEmpty,
+      });
+      let finalParts = compacted.content;
+      let withheld = false;
+      if (isScreenshot) {
+        const result = applyScreenshotPolicy(finalParts, { force, targetKey });
+        finalParts = result.parts;
+        withheld = result.withheld;
+      }
+      const text = textOf(finalParts);
+      const tokens = estimateTokens(text);
+      stats.charsBefore += compacted.before;
+      stats.charsAfter += compacted.after;
+      if (op === 'svg' && memoOn && key !== undefined) rememberCompile(payload, key, text);
+      else if (spec.read && memoOn && key !== undefined && !isScreenshot && compacted.after <= budget * 4) memo.set(key, text);
+      if (isScreenshot && !force && !withheld) capturedTargets.add(targetKey);
+      return { parts: finalParts, ok: true, tokens, header: op };
+    } finally {
+      // 无论成功、失败还是压缩器自己抛错，都要放行等待者并清掉 flight——
+      // 否则此后同一个键的只读调用会永远等一个再也不会 resolve 的 Promise。
+      settle?.();
+      if (key !== undefined) flights.delete(key);
     }
-    const text = textOf(finalParts) + note;
-    const tokens = estimateTokens(text);
-    stats.charsBefore += compacted.before;
-    stats.charsAfter += compacted.after;
-    if (op === 'svg' && memoOn) rememberCompile(payload, key, textOf(finalParts));
-    else if (spec.read && memoOn && compacted.after <= budget * 4) memo.set(key, textOf(finalParts));
-    if (isScreenshot && !force) capturedTargets.add(targetKey);
-    // 必须在**写入缓存之后**才放行等待者，否则它会醒来发现缓存仍是空的，又打一次网关。
-    settle?.();
-    flights.delete(key);
-    return { parts: finalParts, ok: true, tokens, header: op };
   }
 
   /**
@@ -313,10 +347,11 @@ export function createFacade(deps) {
    * @returns {Promise<object[]>} 内容块数组。
    */
   async function invoke(spec, definition, payload, exec, isScreenshot) {
+    const run = (args) => callTool(definition, args, exec);
     const limit = isScreenshot ? imageLimit() : undefined;
     const pages = Array.isArray(payload.pages) ? payload.pages : undefined;
     if (limit === undefined || pages === undefined || pages.length <= limit || limit < 1) {
-      const value = await definition.execute(payload, exec);
+      const value = await run(payload);
       return renderValue(definition, payload, value);
     }
     stats.chunkedScreenshots += 1;
@@ -325,24 +360,13 @@ export function createFacade(deps) {
 
     // 每个分片都要**独立启动一次渲染**（实测 univer 每次渲染都新起一个 Chromium，
     // 单次约 6 秒）。串行跑 3 片 = 18 秒；并发跑 3 片 ≈ 一次渲染的时间。
-    const width = Math.max(1, Math.min(config.chunkConcurrency, slices.length));
     const results = new Array(slices.length);
-    let cursor = 0;
-    const workers = [];
-    for (let worker = 0; worker < width; worker += 1) {
-      workers.push((async () => {
-        for (;;) {
-          const at = cursor;
-          cursor += 1;
-          if (at >= slices.length) return;
-          const slice = slices[at];
-          const chunkArgs = { ...payload, pages: slice };
-          const value = await definition.execute(chunkArgs, exec);
-          results[at] = { slice, parts: renderValue(definition, chunkArgs, value) };
-        }
-      })());
-    }
-    await Promise.all(workers);
+    await runPool(slices.length, config.chunkConcurrency, async (at) => {
+      const slice = slices[at];
+      const chunkArgs = { ...payload, pages: slice };
+      const value = await run(chunkArgs);
+      results[at] = { slice, parts: renderValue(definition, chunkArgs, value) };
+    });
 
     // 合并时**按原顺序**：并发不允许改变输出字节（前缀缓存要求逐字节确定）。
     const merged = [];
@@ -391,25 +415,51 @@ export function createFacade(deps) {
     return undefined;
   }
 
-  /** 截图策略：预算 + 首次投递。返回可能被剥掉图片的 parts。 */
+  /**
+   * 截图策略：预算 + 首次投递。
+   *
+   * 预算是「张数」，所以按张数**部分投递**：还剩 1 张额度时就给 1 张，而不是
+   * 因为这次要 2 张就整批扣掉。返回 `withheld` 告诉调用方「这次有图没投出去」，
+   * 那个目标就不能记进 `capturedTargets`（否则下次会说「图已经在上面了」）。
+   *
+   * @param {object[]} parts - 结果内容块。
+   * @param {{force: boolean, targetKey: string|undefined}} options - 本次调用的开关。
+   * @returns {{parts: object[], withheld: boolean}} 处理后的内容块。
+   */
   function applyScreenshotPolicy(parts, { force, targetKey }) {
-    const imageCount = parts.filter((part) => part !== null && typeof part === 'object' && part.type === 'image').length;
-    if (imageCount === 0) return { parts, note: '' };
+    const isImage = (part) => part !== null && typeof part === 'object' && part.type === 'image';
+    const imageCount = parts.filter(isImage).length;
+    if (imageCount === 0) return { parts, withheld: false };
     const cap = config.screenshotBudget;
-    const overBudget = cap > 0 && !force && imagesDelivered + imageCount > cap;
-    if (!overBudget) {
+    if (force === true || cap <= 0) {
       imagesDelivered += imageCount;
-      return { parts, note: '' };
+      return { parts, withheld: false };
     }
-    const kept = parts.filter((part) => part === null || typeof part !== 'object' || part.type !== 'image');
+    const remaining = Math.max(0, cap - imagesDelivered);
+    if (imageCount <= remaining) {
+      imagesDelivered += imageCount;
+      return { parts, withheld: false };
+    }
+    const kept = [];
+    let used = 0;
+    for (const part of parts) {
+      if (!isImage(part)) {
+        kept.push(part);
+      } else if (used < remaining) {
+        kept.push(part);
+        used += 1;
+      }
+    }
+    imagesDelivered += used;
+    const dropped = imageCount - used;
     kept.push({
       type: 'text',
       text:
-        `${ELISION} ${imageCount} image(s) withheld: this session already used its ${cap} screenshot budget; ` +
-        'the PNG files are on disk at the output path above. Use lint/inspect to verify, or pass force:true if you truly need to look.',
+        `${ELISION} ${dropped} image(s) withheld: this session used its ${cap}-image screenshot budget; ` +
+        'the PNG files are on disk under the output path above. Use lint/inspect to verify, or pass force:true to look anyway.',
     });
     stats.suppressedScreenshots += 1;
-    return { parts: kept, note: '' };
+    return { parts: kept, withheld: true };
   }
 
   /** 批处理：连续的只读步骤并发，写步骤串行且作为屏障。 */
@@ -419,6 +469,8 @@ export function createFacade(deps) {
       return textOnly('ERROR batch requires a non-empty ops array: [{op:"status",file:"a.univer"}, ...]', false, BATCH);
     }
     const list = steps.slice(0, MAX_BATCH_STEPS);
+    const droppedSteps = Math.max(0, steps.length - list.length);
+    if (droppedSteps > 0) stats.truncatedBatchSteps += droppedSteps;
     stats.batchSteps += list.length;
     const chunks = [];
     let index = 0;
@@ -448,21 +500,10 @@ export function createFacade(deps) {
         for (const item of chunk) results[item.at] = await runOne(item);
         continue;
       }
-      let cursor = 0;
-      const workers = [];
-      const width = Math.min(limit, chunk.length);
-      for (let worker = 0; worker < width; worker += 1) {
-        workers.push((async () => {
-          for (;;) {
-            const at = cursor;
-            cursor += 1;
-            if (at >= chunk.length) return;
-            const item = chunk[at];
-            results[item.at] = await runOne(item);
-          }
-        })());
-      }
-      await Promise.all(workers);
+      await runPool(chunk.length, limit, async (at) => {
+        const item = chunk[at];
+        results[item.at] = await runOne(item);
+      });
       if (args.stopOnError === true && results.some((item) => item !== undefined && item.ok === false)) break;
     }
 
@@ -488,6 +529,12 @@ export function createFacade(deps) {
         else parts.push(part);
       }
     });
+    // 被上限丢掉的步骤必须说出来：静默丢写操作会让模型以为整批都跑完了。
+    if (droppedSteps > 0) {
+      lines.push(
+        `${ELISION} batch capped at ${MAX_BATCH_STEPS} steps: the last ${droppedSteps} step(s) were NOT run. Split them into another batch call.`,
+      );
+    }
     const text = lines.join('\n');
     return { parts: [{ type: 'text', text }, ...parts], ok, tokens: estimateTokens(text), header: BATCH };
   }
@@ -516,8 +563,8 @@ export function createFacade(deps) {
 
   const definition = {
     name: config.facadeName,
-    description: facadeDescription({ budget: config.screenshotBudget, memo: memoOn }),
-    parameters: facadeParameters(),
+    description: facadeDescription({ budget: config.screenshotBudget, memo: memoOn, capabilities: capsOf() }),
+    parameters: facadeParameters(capsOf()),
     output: {
       // 值里带着已渲染好的 parts；render 只做透传，因此图片等结构化块不会经过文本手术。
       schema: { type: 'object', properties: { parts: { type: 'array' } }, required: ['parts'], additionalProperties: true },
@@ -572,6 +619,33 @@ function textOnly(text, ok, op) {
   return { parts: [{ type: 'text', text }], ok, tokens: estimateTokens(text), header: op };
 }
 
+/**
+ * 以固定并发跑一批任务，结果按输入顺序写回。
+ *
+ * 截图分片和 batch 只读块都需要「并发但不乱序」——两处手写同一段 worker pool
+ * 是这轮审计里唯一被指出的结构性重复，合并成一个函数后输出仍然逐字节确定。
+ *
+ * @param {number} total - 任务数。
+ * @param {number} width - 并发上限（≥1）。
+ * @param {(index: number) => Promise<void>} run - 执行第 index 个任务。
+ * @returns {Promise<void>} 全部完成。
+ */
+async function runPool(total, width, run) {
+  let cursor = 0;
+  const workers = [];
+  for (let worker = 0; worker < Math.max(1, Math.min(width, total)); worker += 1) {
+    workers.push((async () => {
+      for (;;) {
+        const at = cursor;
+        cursor += 1;
+        if (at >= total) return;
+        await run(at);
+      }
+    })());
+  }
+  await Promise.all(workers);
+}
+
 /** 把 parts 里的文本拼起来（非文本块丢弃，仅用于计量/记忆化）。 */
 function textOf(parts) {
   let out = '';
@@ -581,6 +655,38 @@ function textOf(parts) {
     }
   }
   return out;
+}
+
+/**
+ * 调用底层工具，并尊重它自己声明的 `timeoutMs`。
+ *
+ * 直接 `definition.execute()` 会绕过宿主的超时执行器：一个卡住的网关调用会一直挂到
+ * 用户中断。这里按工具声明的超时兜底（没有声明就不干预），把「卡死」变成一条
+ * 模型能读懂的失败。
+ *
+ * @param {object} definition - 底层工具定义。
+ * @param {object} args - 入参。
+ * @param {object} exec - 执行上下文。
+ * @returns {Promise<unknown>} 工具返回值。
+ */
+async function callTool(definition, args, exec) {
+  const timeoutMs = typeof definition?.timeoutMs === 'number' && definition.timeoutMs > 0 ? definition.timeoutMs : 0;
+  const running = definition.execute(args, exec);
+  if (timeoutMs === 0) return running;
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error(`${definition.name} timed out after ${timeoutMs}ms`);
+      error.code = 'TOOL_TIMEOUT';
+      reject(error);
+    }, timeoutMs);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([running, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** 调用底层定义的 render；render 缺失或抛错时退化成 JSON 文本。 */
@@ -606,15 +712,42 @@ function safeJson(value) {
   }
 }
 
+/**
+ * 给错误文本加上硬上界。
+ *
+ * 错误是模型唯一能据以纠错的东西，所以**不剪语义**；但一条十兆的堆栈同样是灾难：
+ * 它会挤掉上下文，并且不提供任何新的可执行信息。只保留开头与结尾，中间标明丢了多少。
+ *
+ * @param {string} text - 已格式化的错误文本。
+ * @returns {string} 长度受控的错误文本。
+ */
+export function boundErrorText(text) {
+  const LIMIT = 4000;
+  if (typeof text !== 'string' || text.length <= LIMIT) return text;
+  const head = text.slice(0, LIMIT - 600);
+  const tail = text.slice(-400);
+  return `${head}\n${ELISION} ${text.length - head.length - tail.length} chars of error detail omitted (rerun with narrower inputs if the cause is unclear)\n${tail}`;
+}
+
 /** 把底层错误压成一行，并把「下一步该干什么」直接写进去。 */
 function formatError(op, error) {
   const message = typeof error?.message === 'string' ? error.message : String(error);
-  const code = typeof error?.code === 'string' ? ` ${error.code}` : '';
+  // 底层插件把业务错误码放在 `error.code` 或 `error.info.code` 上（UniverError）。
+  const rawCode = typeof error?.code === 'string' ? error.code : error?.info?.code;
+  const code = typeof rawCode === 'string' && rawCode !== '' ? ` ${rawCode}` : '';
+  // 「下一步」只在**确实能指向某个动作**时给：把每一次 unitId 失败都建议去调
+  // status 是错的（比如 lint 不支持 Sheet 单元），错误的建议比没有建议更贵。
   const hints = [];
-  if (/unitId|\bunit\b/i.test(message)) hints.push('call status{file} to get a valid unitId');
-  if (/worktree/i.test(message)) hints.push('worktreeId must come from status or worktree{action:"create"}');
-  if (/ENOENT|not found|no such file/i.test(message)) hints.push('check the file path (workspace-relative is safest)');
-  if (/timeout|timed out/i.test(message)) hints.push('retry, or split the edit into smaller execute calls');
+  if (/TYPE_UNSUPPORTED|NOT_SUPPORTED_FOR|only .* slide/i.test(message)) {
+    hints.push('this op does not apply to this unit kind; use inspect or execute instead');
+  } else if (/unit/i.test(message) && /(?:not found|unknown|missing|invalid|UNIT_NOT_FOUND|UNIT_MISSING)/i.test(message)) {
+    hints.push('call status{file} to get a valid unitId');
+  }
+  if (/worktree/i.test(message) && /(?:not found|unknown|missing|invalid|required)/i.test(message)) {
+    hints.push('worktreeId must come from status or worktree{action:"create"}');
+  }
+  if (/ENOENT|no such file|path does not exist/i.test(message)) hints.push('check the file path (workspace-relative is safest)');
+  if (/timeout|timed out|TOOL_TIMEOUT/i.test(message)) hints.push('retry, or split the edit into smaller execute calls');
   const suffix = hints.length > 0 ? `\nnext: ${hints.join('; ')}` : '';
   return `ERROR ${op}${code}: ${message}${suffix}`;
 }
@@ -633,4 +766,4 @@ function hintFor(op) {
 }
 
 /** 供测试直接断言参数词表与门面一致。 */
-export const __internals = { forwardArgs, MAX_BATCH_STEPS, ARG_VOCABULARY };
+export const __internals = { forwardArgs, MAX_BATCH_STEPS, ARG_VOCABULARY, describeArgs };

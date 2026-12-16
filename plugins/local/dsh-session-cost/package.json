@@ -1,9 +1,9 @@
 {
   "name": "dsh-session-cost",
-  "version": "1.1.0",
+  "version": "1.4.0",
   "private": true,
   "type": "module",
-  "description": "在对话的 token 用量旁显示本轮花费、在输入框下方显示本会话总花费（DeepSeek 官方峰谷价目表）。",
+  "description": "在对话的 token 用量旁显示本轮花费、在输入框下方显示本会话 + 子代理树 + 附加/后台总花费（DeepSeek 官方价目表或自定义配置）。",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -11,9 +11,14 @@
     "cost",
     "usage",
     "token",
-    "pricing"
+    "pricing",
+    "subagent",
+    "compaction"
   ],
   "license": "MIT",
+  "engines": {
+    "dsh": ">=0.3.0-rc.2 <0.4.0"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/bigfatdsh/dsh-session-cost.git"
@@ -29,6 +34,9 @@
     "lib/index.js",
     "lib/config.js",
     "lib/pricing.js",
+    "lib/usage.js",
+    "lib/ledger.js",
+    "lib/summary.js",
     "lib/schema.js",
     "lib/index.test.js",
     "client.js",
@@ -36,6 +44,7 @@
     "cordis.patch.yml",
     "docs",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {
@@ -44,7 +53,7 @@
   },
   "meta": {
     "title": "会话花费 Session Cost",
-    "description": "把「这一轮花了多少钱」和「这个会话一共花了多少钱」直接显示在 token 用量旁边。"
+    "description": "把「这一轮 / 本会话 / 子代理树 / 附加与后台」的花费直接显示在 token 用量旁边。"
   },
   "dsh": {
     "client": {

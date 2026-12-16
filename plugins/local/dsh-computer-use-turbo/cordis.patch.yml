@@ -1,0 +1,56 @@
+# Computer Use 加速（dsh-computer-use-turbo）bundle 补丁。
+#
+# 只插入**一行**：插件本身。
+#
+# 为什么不动 `preset-computer-use` 那一行：
+#   * 预设的行 id 属于 dsh-orb；在用户补丁层重复声明它会连带复制整份预设配置，
+#     上游一升级就静默漂移。
+#   * 本插件按 `agentPreset` 自判会话，因此插在 profile 根部即可作用于
+#     computer-use 会话，其它预设（standard / minimal / …）完全不受影响。
+#
+# 本插件只做工具结果侧的省量（批处理中间帧、同 turn 逐字节去重）与点击反馈，
+# 不改写系统提示 / 官方策略，也不修改模型或 reasoningEffort 等请求配置。
+
+- insert:
+    - id: computer-use-turbo
+      name: 'dsh-computer-use-turbo'
+      config:
+        # 总开关。
+        enabled: true
+        # 只对 computer-use 预设生效。留空数组 = 对所有会话生效。
+        presets:
+          - computer-use
+        # 逐字节相同的截图 / 文本结果用一行等价说明替代。
+        dedupeImages: true
+        dedupeText: true
+        textDedupeMinChars: 512
+        # 图片去重要求 SHA-256 逐字节比较；附件服务不可用时放弃去重而不是猜。
+        strictImageDedupe: true
+        # 文本截断默认关闭：它是**有损**的，需要时自己打开并给预算。
+        textCapHeadChars: 0
+        textCapTailChars: 0
+        # 要从 Computer Use 工具表里摘掉的工具名（精确匹配）。默认留空 = 不摘。
+        #
+        # 注意代价：摘工具会改变工具表，本会话的 KV 缓存前缀会一次性失效；
+        # 收益主要是模型不会误调无关工具，而不是那点 token。需要时取消注释。
+        denyTools: []
+        # denyTools:
+        #   - univer_api
+        #   - univer_compile_svg
+        #   - univer_execute
+        #   - univer_inspect
+        # 让「点了没反应」立刻被归因到坐标。
+        #
+        # 会改变界面的动作（click / input_text / hotkey / drag / scroll /
+        # long_press / open_*）之后画面逐字节没变时，反馈会点名动作、坐标、
+        # 第几次没效果，并按观察信封的坐标口径给出修正措辞。
+        clickFeedback: true
+        # 连续多少次无效果后升级为「停止逐点尝试」。
+        noEffectEscalateAfter: 3
+        # 点击坐标口径：auto 从观察信封 <coordinate_space> 与 orb 坐标模式事件
+        # 自动识别（识别不到按 millifraction 0–1000）；也可固定为
+        # millifraction / pixel。
+        coordinateSpace: auto
+        # 把省量写入 Host 日志；verboseMetrics 附上分项。
+        logSavings: true
+        verboseMetrics: false

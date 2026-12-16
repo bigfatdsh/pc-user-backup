@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-13T09:42:07.031Z",
+  "generatedAt": "2026-12-16T06:11:57.912Z",
   "dsh": {
-    "version": "0.3.0-rc.1"
+    "version": "0.3.0-rc.2"
   },
   "policy": "only-enabled（未启用的插件一个字节都不入档）",
   "profile": {
@@ -11,19 +11,24 @@
       "@deepseek-ai/dsh-base",
       "@deepseek-ai/dsh-web-app",
       "@deepseek-ai/dsh-desktop-host",
+      "@deepseek-ai/dsh-experimental-session-search",
+      "@deepseek-ai/dsh-experimental-session-titles-bundle",
+      "dsh-computer-use-turbo",
       "dsh-exec-optimizer",
       "@alanzhao/dsh-memory-lite",
-      "dsh-tool-token-optimizer",
       "dsh-session-cost",
-      "dsh-cookie-guard",
-      "dsh-context",
+      "dsh-tool-token-optimizer",
+      "dsh-univer-turbo",
       "dsh-whale-widget",
+      "dsh-cookie-guard",
       "dsh-pet",
       "dsh-pet-bibo-voice",
+      "dsh-context",
+      "dsh-univer-office",
       "@local/dsh-task-progress",
       "dsh-custom-skill",
-      "dsh-univer-turbo",
-      "dsh-univer-office"
+      "dsh-verify-gate",
+      "dsh-orb"
     ]
   },
   "plugins": [
@@ -36,10 +41,17 @@
     },
     {
       "name": "@local/dsh-task-progress",
-      "version": "0.4.1",
+      "version": "0.6.1",
       "kind": "local",
       "path": "plugins/local/local__dsh-task-progress/",
-      "files": 20
+      "files": 25
+    },
+    {
+      "name": "dsh-computer-use-turbo",
+      "version": "2.0.0",
+      "kind": "local",
+      "path": "plugins/local/dsh-computer-use-turbo/",
+      "files": 17
     },
     {
       "name": "dsh-context",
@@ -65,10 +77,33 @@
     },
     {
       "name": "dsh-exec-optimizer",
-      "version": "1.1.0",
+      "version": "2.2.0",
       "kind": "local",
       "path": "plugins/local/dsh-exec-optimizer/",
-      "files": 20
+      "files": 33
+    },
+    {
+      "name": "dsh-orb",
+      "version": "0.3.4",
+      "kind": "registry",
+      "split": true,
+      "parts": [
+        {
+          "path": "plugins/registry/dsh-orb-0.3.4.tgz.part1",
+          "bytes": 34603008,
+          "sha256": "3d3327cd1795022093f076435cfbb70a0e883295da992c7ca965db00e27eccf8"
+        },
+        {
+          "path": "plugins/registry/dsh-orb-0.3.4.tgz.part2",
+          "bytes": 34603008,
+          "sha256": "fb82a038c1c95f99a0cf3ae481112c362023f140cc9f678df63580a7b3dd3cd7"
+        },
+        {
+          "path": "plugins/registry/dsh-orb-0.3.4.tgz.part3",
+          "bytes": 19761482,
+          "sha256": "56258f92c25f8b3aefee2ad6149dd72578dc5aee80a713efba14fd5d26899da4"
+        }
+      ]
     },
     {
       "name": "dsh-pet",
@@ -102,17 +137,17 @@
     },
     {
       "name": "dsh-session-cost",
-      "version": "1.1.0",
+      "version": "1.4.0",
       "kind": "local",
       "path": "plugins/local/dsh-session-cost/",
-      "files": 14
+      "files": 19
     },
     {
       "name": "dsh-tool-token-optimizer",
-      "version": "1.1.0",
+      "version": "1.7.0",
       "kind": "local",
       "path": "plugins/local/dsh-tool-token-optimizer/",
-      "files": 38
+      "files": 70
     },
     {
       "name": "dsh-univer-office",
@@ -130,10 +165,17 @@
     },
     {
       "name": "dsh-univer-turbo",
-      "version": "1.1.0",
+      "version": "1.2.2",
       "kind": "local",
       "path": "plugins/local/dsh-univer-turbo/",
-      "files": 21
+      "files": 27
+    },
+    {
+      "name": "dsh-verify-gate",
+      "version": "2.0.0",
+      "kind": "local",
+      "path": "plugins/local/dsh-verify-gate/",
+      "files": 34
     },
     {
       "name": "dsh-whale-widget",

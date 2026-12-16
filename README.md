@@ -39,10 +39,15 @@ node install.mjs --profile "<profile 目录>" --copy --profile-config
 - `list_bundles`：每个 bundle 的 `error` 应为空、`rows` 非空；
 - `list_plugins`：对应行应为 `fiberPhase: "active"`。
 
-## 这一版（1.1.0 / 2026-12-13，DSH 0.3.0-rc.1）的要点
+## 这一版（1.2.0 / 2026-12-16，DSH 0.3.0-rc.2）的要点
 
-- **新增 `dsh-univer-turbo@1.1.0`**：真正进了 `dsh.profile.bundles` 并启用（旧快照里它只是安装了但从没被组合）。
-- **`dsh-univer-office` 改为 fork 形态**：上游 0.7.0 的 peer 只写到 `^0.2.2-rc.1`，在 0.3.0-rc.1 上被判
+- **启用集合扩到 16 个**：11 个本地插件 + 4 个 registry 包 + 1 个清单级 fork；未启用的仍然不入档。
+- **新增启用**：`dsh-computer-use-turbo@2.0.0`、`dsh-verify-gate@2.0.0`（本地），
+  `dsh-orb@0.3.4`（registry；离线归档 88.9 MB，切成 3 个分片）。
+- **版本更新**：`dsh-exec-optimizer@2.2.0`、`dsh-session-cost@1.4.0`、
+  `dsh-tool-token-optimizer@1.7.0`、`@local/dsh-task-progress@0.6.1`、
+  `dsh-univer-turbo@1.2.2`。
+- **`dsh-univer-office` 仍是 fork 形态**：上游 0.7.0 的 peer 只写到 `^0.2.2-rc.1`，在 0.3.0 上会被判
   `incompatible-version`（bundle `rows` 为空，14 个 `univer_*` 工具与预览面板全不加载）。修复只改三处声明：
   `version`、`engines.dsh`、8 个 peer 区间；**包内代码零改动**。
   - 本仓库的 `plugins/registry/dsh-univer-office-0.7.0.tgz` 是它的上游底座（40 MB 压缩），
@@ -50,7 +55,9 @@ node install.mjs --profile "<profile 目录>" --copy --profile-config
   - **坑**：`link:` 装法不会替 fork 装依赖，必须在该目录内 `pnpm install --prod`，
     否则宿主报 `ERR_MODULE_NOT_FOUND: Cannot find package '@puppeteer/browsers'`。
   - 单独的说明与脚本也在：<https://github.com/bigfatdsh/dsh-univer-office>
-- 只收**启用中**的 13 个；当时另有 3 个已安装但未启用的插件，一个字节都没进档，仓库里也不出现它们的名字。
+- **profile 组合**：5 个内置 bundle（含会话检索、会话标题两个实验 bundle）+ 16 个插件 bundle；
+  `cordis.patch.yml` 已带上 DSH 0.3.0-rc.2 下的 exec-optimizer 2.2.0 配置、compaction-basic、dsh-context 等覆盖。
+- 只收**启用中**的 16 个；另有 3 个已安装但未启用的插件，一个字节都没进档，仓库里也不出现它们的名字。
 
 ## 不要做的事
 

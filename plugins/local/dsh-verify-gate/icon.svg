@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="Verification gate">
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M13 7 H11 A2.5 2.5 0 0 0 8.5 9.5 V26.5 A2.5 2.5 0 0 0 11 29 H13" stroke="#3b82f6" stroke-width="2.6"/>
+    <path d="M23 7 H25 A2.5 2.5 0 0 1 27.5 9.5 V26.5 A2.5 2.5 0 0 1 25 29 H23" stroke="#3b82f6" stroke-width="2.6"/>
+    <path d="M13.5 18.3 L16.8 21.6 L22.8 14.8" stroke="#22a06b" stroke-width="3"/>
+  </g>
+</svg>

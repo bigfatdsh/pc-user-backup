@@ -1,25 +1,38 @@
 /**
  * Client half of the task-progress bundle (DeepSeek Harness Web UI).
  *
- * One slim row above the composer while the agent works on your request:
+ * One slim row above the composer while the agent works on your request. The
+ * default task unit is one user request / one turn, and the row predicts time:
  *
- *   ▓▓▓▓▓▓░░░░  约 62% · 3/7
+ *   预计 2:30 · 剩余 1:10     (learned active-time estimate)
+ *   预计耗时学习中             (cold start / insufficient samples)
  *
- * The percentage is an estimate, not a measurement — an agent turn has no known
- * total amount of work. Two independent signals are folded into one number:
+ * 1. History: every successfully completed turn contributes one active-time
+ *    sample (wall time from idle→running minus pending approval/question/plan
+ *    waiting). Failed, aborted and blocked turns are excluded. Samples are
+ *    stored separately per Session and globally in localStorage, bounded and
+ *    numeric-only (no message or todo content).
+ * 2. Prediction: session history (>= 3 samples) wins; otherwise global history
+ *    (>= 3) is used; otherwise the row says it is still learning and shows the
+ *    sample count. The estimate is the median active duration and the range is
+ *    an 80% robust interval derived from log-duration dispersion with a
+ *    small-sample Student-t factor. No hidden 15-minute floor, no time curve
+ *    and no 99% fake progress.
+ * 3. Running: remaining = predicted total − active elapsed. Pending user
+ *    interaction freezes active time; taking longer than the point estimate
+ *    switches to "比预计更久" with an updated range. The todo list (if trusted
+ *    and current-turn) is secondary: exact completed/total percentage/bar and
+ *    count, and stale lists are still rejected via the host's `turn/start`
+ *    projection reset.
+ * 4. Host outcome: the host half registers the `taskProgressTurn` projection
+ *    (turn/start, turn/end reason.kind, endedCount). When available it decides
+ *    completed vs error/aborted/blocked for learning, including background
+ *    turns; without it the mounted row falls back to the lastAgentError
+ *    baseline.
  *
- *   1. the Session's own `todos` projection (what the model planned to do and
- *      how many items it has finished), and
- *   2. elapsed time against the session's average turn duration, which the row
- *      re-learns after every turn.
- *
- * With a todo list the bar tracks real work and the count is shown; without one
- * it degrades to the time curve. Progress never walks backwards inside a turn,
- * nothing is rendered while the agent is idle, and the row shows "完成" for a
- * moment when the turn ends.
- *
- * Deliberately independent of the built-in Todo card: no checklist, no item
- * names, no per-item status — just how far this request has got.
+ * Elapsed time is never the primary label — it is only an input to remaining
+ * time and learning; completion can mention the actual duration in the
+ * tooltip.
  */
 window.__ModuleLoader__.load({
   id: '@local/dsh-task-progress',
@@ -31,7 +44,7 @@ window.__ModuleLoader__.load({
     /** Dictionary namespace; also the `locale` field of the slot registration. */
     const NS = 'task-progress'
     /** Reported on the row (`data-dsh-rp`) so a live page can be identified. */
-    const VERSION = '0.4.1'
+    const VERSION = '0.6.1'
     /**
      * Slot that stacks full-width rows above the composer card, shared with the
      * built-in Todo card (`order: 0`) and the queue dock (`order: 20`). Running
@@ -43,524 +56,105 @@ window.__ModuleLoader__.load({
     const HOLD_MS = 3_000
     /** An agent error needs longer on screen than a success: it asks to act. */
     const FAIL_HOLD_MS = 5_000
-    /** Repaint cadence: the bar is an estimate, one step per second is plenty. */
+    /** A cancelled/blocked/neutral terminal state is informative but not a prompt to act. */
+    const STOP_HOLD_MS = 4_000
+    /** Repaint cadence for the elapsed-time text only. */
     const TICK_MS = 1_000
+    /** Bound on remembered session records (listed/running records are never evicted). */
+    const MAX_SESSIONS = 64
     /**
-     * Conservative floor for every turn: the full blocking-tool windows.
-     *
-     * Sum of the shipped blocking-tool windows a turn can sit in: persistent
-     * bash 5 minutes + `jobs.wait` 10 minutes = 15 minutes. A turn is never
-     * assumed shorter than all of them maxed out, so a long tool cannot freeze
-     * the bar near "done" while the turn is still alive. This deliberately
-     * over-estimates instead of under-estimating.
+     * The wall clock and the monotonic clock should advance together. A larger
+     * disagreement means the wall clock jumped or the machine slept: the
+     * elapsed time can no longer be trusted for this turn.
      */
-    const TOOL_TIMEOUT_BUDGET_MS = 900_000
-    const ETA_DEFAULT = TOOL_TIMEOUT_BUDGET_MS
-    const ETA_MIN = 6_000
-    /** A truly long autonomous turn can exceed an hour; the bar must keep room. */
-    const ETA_MAX = 10_800_000
-    /** The measured average is padded: over-run is cheaper than a false finish. */
-    const ETA_AVG_FACTOR = 1.5
-    /** A slow observed turn is padded a little more. */
-    const ETA_SLOW_FACTOR = 1.1
-    /** Per-turn decay of the slow high-water mark, so one outlier is not forever. */
-    const ETA_SLOW_DECAY = 0.8
-    /** Persisted per-session averages: enough to keep the first bar honest. */
-    const ETA_STORE_KEY = 'dsh-task-progress.eta.v1'
-    const ETA_STORE_MAX = 24
-    /**
-     * Cross-session fallback key. A Session created in this browser has no
-     * history, but the person using it does: starting from their own measured
-     * pace beats a hard-coded 45 seconds.
-     */
-    const ETA_GLOBAL_KEY = '*'
-    /** In-memory bound; a long-lived page must not accumulate sessions forever. */
-    const ETA_MEMORY_MAX = 64
-    /** Running turns approach this ceiling and never claim completion. */
-    const RUNNING_CAP = 99
-    /** Curve sharpness: ~39% at half the budget, ~63% at the budget, ~86% at two. */
-    const CURVE_K = 1.0
-    /** Only a turn that overruns its conservative budget this hard is stalling. */
-    const STALL_FACTOR = 4
-    /**
-     * The running turn's start is parked in `sessionStorage` so a page reload
-     * mid-turn resumes the clock instead of restarting it at 1%. The record
-     * carries a heartbeat: a reload after a crash (record older than the
-     * heartbeat) starts fresh rather than trusting a dead turn.
-     */
-    const TURN_STORE_KEY = 'dsh-task-progress.turn.v2'
-    const TURN_HEARTBEAT_MS = 30_000
-    /** How many Sessions' parked turns survive at once. */
-    const TURN_STORE_MAX = 16
-    /** Random per page load: a record from this page needs no heartbeat. */
-    const PAGE_ID = Math.random().toString(36).slice(2, 10)
+    const CLOCK_SKEW_MS = 5_000
+    /** Bounded, numeric-only learned active-time history. */
+    const HISTORY_KEY = 'dsh-task-progress.eta.v2'
+    const LEGACY_HISTORY_KEY = 'dsh-task-progress.eta.v1'
+    const HISTORY_VERSION = 2
+    const MIN_SAMPLES = 3
+    const SESSION_SAMPLE_LIMIT = 30
+    const GLOBAL_SAMPLE_LIMIT = 120
+    const SESSION_HISTORY_LIMIT = 32
+    const MIN_SAMPLE_MS = 500
+    const MAX_SAMPLE_MS = 86_400_000
+    /** Host projection key carrying per-session turn outcome state. */
+    const PROJECTION_KEY = 'taskProgressTurn'
 
     const zh = {
-      'progress.approx': '约 {percent}%',
       'progress.count': '{done}/{total}',
-      'progress.done': '完成',
+      'progress.active': '进行中 {count}',
+      'progress.time': '预计 {total} · 剩余 {remaining}',
+      'progress.timeUnknown': '预计 {total} · 剩余未知',
+      'progress.learning': '预计耗时学习中',
+      'progress.overrun': '比预计更久 · 预计还需 {low}–{high}',
+      'progress.overrunTotal': '预计总 {low}–{high}',
+      'progress.range': '常见 {low}–{high}',
+      'progress.samplesSession': '本会话 {count} 样本',
+      'progress.samplesGlobal': '全局 {count} 样本',
+      'progress.samplesProgress': '样本 {count}/{needed}',
+      'progress.actual': '实际 {time}',
       'progress.preparing': '准备中',
-      'progress.finishing': '收尾中',
-      'progress.stalled': '比预计更久',
+      'progress.done': '完成',
       'progress.failed': '出错',
+      'progress.cancelled': '已取消',
+      'progress.blockedEnded': '已停止 · 等待受限',
+      'progress.ended': '已结束',
       'progress.blocked': '等待你确认',
+      'progress.blockedTime': '等待你确认 · 预计 {total} · 剩余 {remaining}',
+      'progress.blockedUnknown': '等待你确认 · 预计 {total}',
+      'progress.blockedOverrun': '等待你确认 · 比预计更久',
+      'progress.blockedApproval': '需要你确认操作',
+      'progress.blockedQuestion': '需要你回答问题',
+      'progress.blockedPlan': '需要你确认计划',
+      'progress.blockedGeneric': '请查看会话中的请求',
       'progress.title': '本次请求',
-      'progress.eta': '预计',
-      'progress.aria': '请求进度',
+      'progress.aria': '请求耗时预测',
     }
     const en = {
-      'progress.approx': '~{percent}%',
       'progress.count': '{done}/{total}',
-      'progress.done': 'Done',
+      'progress.active': '{count} in progress',
+      'progress.time': 'Est. {total} · {remaining} left',
+      'progress.timeUnknown': 'Est. {total} · remaining unknown',
+      'progress.learning': 'Learning ETA',
+      'progress.overrun': 'Taking longer · about {low}–{high} left',
+      'progress.overrunTotal': 'Total {low}–{high}',
+      'progress.range': 'Usually {low}–{high}',
+      'progress.samplesSession': '{count} session samples',
+      'progress.samplesGlobal': '{count} global samples',
+      'progress.samplesProgress': 'Samples {count}/{needed}',
+      'progress.actual': 'Actual {time}',
       'progress.preparing': 'Starting',
-      'progress.finishing': 'Finishing',
-      'progress.stalled': 'Longer than expected',
+      'progress.done': 'Done',
       'progress.failed': 'Failed',
+      'progress.cancelled': 'Cancelled',
+      'progress.blockedEnded': 'Stopped · blocked',
+      'progress.ended': 'Ended',
       'progress.blocked': 'Waiting for you',
+      'progress.blockedTime': 'Waiting · est. {total} · {remaining} left',
+      'progress.blockedUnknown': 'Waiting · est. {total}',
+      'progress.blockedOverrun': 'Waiting · taking longer',
+      'progress.blockedApproval': 'Confirmation needed',
+      'progress.blockedQuestion': 'Your answer is needed',
+      'progress.blockedPlan': 'Plan confirmation needed',
+      'progress.blockedGeneric': 'Check the request in this conversation',
       'progress.title': 'This request',
-      'progress.eta': 'eta',
-      'progress.aria': 'Request progress',
+      'progress.aria': 'Request time estimate',
     }
 
-    /**
-     * Per-session average turn duration in ms. Module memory survives turns and
-     * Session switches; `localStorage` carries it across page reloads so a long
-     * turn is not re-estimated from scratch after a refresh.
-     */
-    const etas = new Map()
-    let storeLoaded = false
+    /* ------------------------------------------------------------------ *
+     * Pure helpers
+     * ------------------------------------------------------------------ */
 
-    /** Read one value without letting a broken/hostile storage break the row. */
-    function storage() {
-      try {
-        if (typeof localStorage === 'undefined') return undefined
-        return localStorage
-      } catch {
-        return undefined
-      }
-    }
-
-    /** `sessionStorage`, or undefined when the host has none (or blocks it). */
-    function turnStorage() {
-      try {
-        if (typeof sessionStorage === 'undefined') return undefined
-        return sessionStorage
-      } catch {
-        return undefined
-      }
-    }
-
-    /** Parked turns, keyed by Session: several can run at the same time. */
-    function readTurnMap() {
-      const store = turnStorage()
-      if (store === undefined) return {}
-      try {
-        const raw = store.getItem(TURN_STORE_KEY)
-        if (raw === null || raw === '') return {}
-        const parsed = JSON.parse(raw)
-        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-        return parsed
-      } catch {
-        return {}
-      }
-    }
-
-    function writeTurnMap(map) {
-      const store = turnStorage()
-      if (store === undefined) return
-      try {
-        store.setItem(TURN_STORE_KEY, JSON.stringify(map))
-      } catch {
-        // Private mode or quota: the clock simply restarts after a reload.
-      }
-    }
-
-    /** Keep only the most recently touched sessions. */
-    function pruneTurnMap(map) {
-      const keys = Object.keys(map)
-      if (keys.length <= TURN_STORE_MAX) return
-      keys.sort((a, b) => (map[a]?.updatedAt ?? 0) - (map[b]?.updatedAt ?? 0))
-      for (const key of keys.slice(0, keys.length - TURN_STORE_MAX)) delete map[key]
-    }
-
-    /**
-     * Start time of a still-running turn parked by this tab, or 0 to start fresh.
-     *
-     * A record written by *this* page load is trusted without a heartbeat: the
-     * page never died, the turn just was not on screen. A record from a previous
-     * page load only counts while its heartbeat is fresh, so a reload resumes
-     * and a crash does not.
-     *
-     * @param sessionId - session the row belongs to.
-     */
-    function readTurnRecord(sessionId) {
-      if (sessionId === undefined) return null
-      const saved = readTurnMap()[String(sessionId)]
-      if (saved === null || saved === undefined || typeof saved !== 'object') return null
-      if (!Number.isFinite(saved.startedAt) || !Number.isFinite(saved.updatedAt)) return null
-      const now = Date.now()
-      // A record written by this page load is ours; a record from an earlier
-      // page load is only trusted while its heartbeat is fresh.
-      if (saved.pageId !== PAGE_ID && now - saved.updatedAt > TURN_HEARTBEAT_MS) return null
-      return { startedAt: saved.startedAt, exact: saved.exact === true }
-    }
-
-    function readTurn(sessionId) {
-      const record = readTurnRecord(sessionId)
-      return record === null ? 0 : record.startedAt
-    }
-
-    /**
-     * Park (or refresh) one running turn.
-     *
-     * @param sessionId - session the row belongs to.
-     * @param startedAt - wall-clock start of the turn.
-     * @param exact - whether the start is known rather than guessed.
-     */
-    function saveTurn(sessionId, startedAt, exact = true) {
-      if (sessionId === undefined) return
-      const map = readTurnMap()
-      map[String(sessionId)] = {
-        startedAt,
-        updatedAt: Date.now(),
-        pageId: PAGE_ID,
-        exact,
-      }
-      pruneTurnMap(map)
-      writeTurnMap(map)
-    }
-
-    /**
-     * Forget one parked turn, or every parked turn when called without a key.
-     *
-     * @param sessionId - session whose turn ended.
-     */
-    function clearTurn(sessionId) {
-      const map = readTurnMap()
-      if (sessionId === undefined) {
-        writeTurnMap({})
-        return
-      }
-      const key = String(sessionId)
-      if (map[key] === undefined) return
-      delete map[key]
-      writeTurnMap(map)
-    }
-
-    /**
-     * Turns this page has seen running — whatever Session is on screen.
-     *
-     * This is what keeps the clock alive across a Session switch: the row
-     * unmounts, the tracker does not. `exact` is false when the start had to be
-     * guessed (a turn already running when this page first looked), so a guess
-     * never teaches the average.
-     */
-    const runningSince = new Map()
-    /** `true` once this page has seen at least one sessions snapshot. */
-    let hasLooked = false
-    /** Turns already folded into the average, so neither observer learns twice. */
-    const learnedTurns = new Set()
-    /**
-     * Turns that spent time waiting for a human (approval, plan, question).
-     * Their wall clock includes the person's thinking time, so it is not a
-     * sample of how long the agent takes.
-     */
-    const blockedTurns = new Set()
-    /** One 30s park-refresh timer, alive only while a tracked turn runs. */
-    let heartbeat = 0
-
-    /**
-     * Refresh the parked start of every running turn.
-     *
-     * Without this, a turn that starts in a background Session and is later
-     * resumed in a fresh page load would be older than the heartbeat window and
-     * silently restart the clock.
-     */
-    function beatTurns() {
-      for (const [key, turn] of runningSince) {
-        saveTurn(key, turn.startedAt, turn.exact)
-      }
-    }
-
-    function armHeartbeat() {
-      if (heartbeat !== 0) return
-      if (typeof window === 'undefined' || typeof window.setInterval !== 'function') return
-      heartbeat = window.setInterval(() => {
-        if (runningSince.size === 0) {
-          stopHeartbeat()
-          return
-        }
-        beatTurns()
-      }, TURN_HEARTBEAT_MS)
-    }
-
-    function stopHeartbeat() {
-      if (heartbeat === 0) return
-      if (typeof window !== 'undefined' && typeof window.clearInterval === 'function') {
-        window.clearInterval(heartbeat)
-      }
-      heartbeat = 0
-    }
-
-    /**
-     * Mark a turn whose wall clock includes time spent waiting on the user.
-     *
-     * @param sessionId - session the turn belongs to.
-     * @param startedAt - wall-clock start of that turn (0 before it is known).
-     */
-    function noteBlockedTurn(sessionId, startedAt) {
-      if (sessionId === undefined || startedAt === 0) return
-      const key = `${String(sessionId)}|${startedAt}`
-      if (blockedTurns.has(key)) return
-      blockedTurns.add(key)
-      while (blockedTurns.size > 64) blockedTurns.delete(blockedTurns.values().next().value)
-    }
-
-    /**
-     * Teach the average exactly once per turn.
-     *
-     * @param sessionId - session the turn belonged to.
-     * @param startedAt - wall-clock start of that turn.
-     */
-    function learnTurn(sessionId, startedAt) {
-      const key = `${String(sessionId)}|${startedAt}`
-      if (blockedTurns.delete(key)) return
-      if (learnedTurns.has(key)) return
-      learnedTurns.add(key)
-      while (learnedTurns.size > 64) learnedTurns.delete(learnedTurns.values().next().value)
-      learn(sessionId, Date.now() - startedAt)
-    }
-
-    /**
-     * Fold one `sessions` snapshot into the tracker: a Session that is running
-     * gains a start (resumed from a parked record when one is fresh), a Session
-     * that stopped loses one and teaches the average.
-     *
-     * @param byId - `sessions` snapshot `byId`: `{ [sessionId]: { running } }`.
-     */
-    function observeSessions(byId) {
-      if (byId === null || typeof byId !== 'object') return
-      const now = Date.now()
-      const seen = new Set()
-      for (const key of Object.keys(byId)) {
-        const summary = byId[key]
-        if (summary === null || summary === undefined || summary.running !== true) continue
-        seen.add(key)
-        if (runningSince.has(key)) continue
-        const parked = readTurnRecord(key)
-        const startedAt = parked === null ? now : parked.startedAt
-        // A transition watched live is exact; a turn already running on the
-        // first look is only exact when a parked record vouches for it.
-        const exact = parked === null ? hasLooked : parked.exact
-        runningSince.set(key, { startedAt, exact, high: 0 })
-        saveTurn(key, startedAt, exact)
-      }
-      if (runningSince.size > 0) armHeartbeat()
-      for (const [key, turn] of [...runningSince]) {
-        if (seen.has(key)) continue
-        runningSince.delete(key)
-        clearTurn(key)
-        if (turn.exact) learnTurn(key, turn.startedAt)
-      }
-      if (runningSince.size === 0) stopHeartbeat()
-      hasLooked = true
-    }
-
-    /**
-     * Start of the turn running in this Session, registering one when the
-     * tracker has not seen it yet.
-     *
-     * @param sessionId - session the row belongs to.
-     */
-    function startOf(sessionId) {
-      const key = String(sessionId)
-      const tracked = runningSince.get(key)
-      if (tracked !== undefined) return tracked
-      const parked = readTurnRecord(sessionId)
-      const turn = parked === null
-        ? { startedAt: Date.now(), exact: false, high: 0 }
-        : { startedAt: parked.startedAt, exact: parked.exact, high: 0 }
-      runningSince.set(key, turn)
-      saveTurn(key, turn.startedAt, turn.exact)
-      armHeartbeat()
-      return turn
-    }
-
-    function loadStore() {
-      if (storeLoaded) return
-      storeLoaded = true
-      const store = storage()
-      if (store === undefined) return
-      try {
-        const raw = store.getItem(ETA_STORE_KEY)
-        if (raw === null || raw === '') return
-        const parsed = JSON.parse(raw)
-        if (parsed === null || typeof parsed !== 'object') return
-        for (const [key, value] of Object.entries(parsed)) {
-          // v1 stored a bare number; v2 stores { avg, slow }. Read both.
-          const record = typeof value === 'number' ? { avg: value, slow: value } : value
-          const avg = Number.isFinite(record?.avg) ? clampEta(record.avg) : NaN
-          if (!Number.isFinite(avg)) continue
-          const slow = Number.isFinite(record?.slow) ? clampEta(record.slow) : avg
-          etas.set(key, { avg, slow })
-        }
-      } catch {
-        // A corrupt entry is not worth a console error: the next turn re-learns.
-      }
-    }
-
-    function saveStore() {
-      const store = storage()
-      if (store === undefined) return
-      try {
-        const entries = [...etas.entries()].slice(-ETA_STORE_MAX)
-        store.setItem(ETA_STORE_KEY, JSON.stringify(Object.fromEntries(entries)))
-      } catch {
-        // Quota or private mode: the in-memory average still works.
-      }
-    }
-
-    /**
-     * Clamp an average into the range a human turn can plausibly take.
-     *
-     * @param value - candidate average in ms.
-     */
-    function clampEta(value) {
-      return Math.min(ETA_MAX, Math.max(ETA_MIN, value))
-    }
-
-    /**
-     * Store one average, keeping the map bounded and newest-last (LRU order):
-     * a session that is learned again moves to the tail and survives pruning.
-     *
-     * @param sessionId - session key.
-     * @param value - `{ avg, slow }` in ms.
-     */
-    function remember(sessionId, value) {
-      etas.delete(sessionId)
-      etas.set(sessionId, value)
-      while (etas.size > ETA_MEMORY_MAX) etas.delete(etas.keys().next().value)
-    }
-
-    /**
-     * Fold one finished turn into the session's average.
-     *
-     * @param sessionId - session the turn belonged to.
-     * @param durationMs - measured wall-clock duration.
-     */
-    function learn(sessionId, durationMs) {
-      if (!Number.isFinite(durationMs) || durationMs < 500) return
-      loadStore()
-      const previous = etas.get(sessionId)
-      // 0.5/0.5: a long stall must move the average within one or two turns.
-      const avg = previous === undefined ? durationMs : previous.avg * 0.5 + durationMs * 0.5
-      // High-water mark with a slow decay: one long tool-heavy turn raises the
-      // budget for a while, but a run of normal turns lets it settle back.
-      const slow = Math.max(durationMs, (previous?.slow ?? 0) * ETA_SLOW_DECAY)
-      remember(sessionId, { avg: clampEta(avg), slow: clampEta(slow) })
-      // The global fold is slower (0.7/0.3): it seeds fresh Sessions with the
-      // user's own pace without letting one unusual turn redefine it.
-      const global = etas.get(ETA_GLOBAL_KEY)
-      const nextGlobal = global === undefined ? durationMs : global.avg * 0.7 + durationMs * 0.3
-      const globalSlow = Math.max(durationMs, (global?.slow ?? 0) * ETA_SLOW_DECAY)
-      remember(ETA_GLOBAL_KEY, { avg: clampEta(nextGlobal), slow: clampEta(globalSlow) })
-      saveStore()
-    }
-
-    /**
-     * Average turn duration for a session, or the first guess.
-     *
-     * @param sessionId - session key.
-     */
-    function etaOf(sessionId) {
-      loadStore()
-      const record = etas.get(sessionId) ?? etas.get(ETA_GLOBAL_KEY)
-      if (record === undefined) return ETA_DEFAULT
-      // Conservative in both directions: the average is padded, the slow
-      // high-water is padded, and no turn is assumed faster than one full
-      // blocking-tool window. Over-estimating the budget is the safe failure.
-      const budget = Math.max(
-        record.avg * ETA_AVG_FACTOR,
-        (record.slow ?? record.avg) * ETA_SLOW_FACTOR,
-        TOOL_TIMEOUT_BUDGET_MS,
-      )
-      return Number.isFinite(budget) ? Math.round(clampEta(budget)) : ETA_DEFAULT
-    }
-
-    /**
-     * Estimated completion of a running turn from elapsed time alone.
-     *
-     * A pure exponential approach: ~39% at half the budget, ~63% at the full
-     * budget, ~86% at twice it, ~95% at three times. Strictly increasing, never
-     * reaching 100 —
-     * "done" belongs to the real turn end, not to arithmetic.
-     *
-     * @param elapsedMs - time since the turn started.
-     * @param etaMs - expected total duration.
-     */
-    function estimate(elapsedMs, etaMs) {
-      const eta = Math.max(1000, Number.isFinite(etaMs) ? etaMs : ETA_DEFAULT)
-      const ratio = Math.max(0, Number.isFinite(elapsedMs) ? elapsedMs : 0) / eta
-      const percent = RUNNING_CAP * (1 - Math.exp(-CURVE_K * ratio))
-      // Ceil, not round: the estimate is allowed to over-count progress.
-      return Math.min(RUNNING_CAP, Math.max(1, Math.ceil(percent)))
-    }
-
-    /**
-     * Real progress read off the session's `todos` projection.
-     *
-     * Completed items count fully, the in-progress one counts half: a five-item
-     * list with two done and one running reads as 50%, not 40%, because the
-     * running item is being worked on right now.
-     *
-     * @param todos - `todos` projection value (`null` before the first write).
-     * @returns `{ percent, done, active, total }`, or `null` without a list.
-     */
-    function todoProgress(todos) {
-      if (!Array.isArray(todos) || todos.length === 0) return null
-      let score = 0
-      let done = 0
-      let active = 0
-      for (const item of todos) {
-        if (item === null || typeof item !== 'object') continue
-        if (item.status === 'completed') {
-          score += 1
-          done += 1
-        } else if (item.status === 'in_progress') {
-          score += 0.5
-          active += 1
-        }
-      }
-      const total = todos.length
-      return { percent: Math.round((score / total) * 100), done, active, total }
-    }
-
-    /**
-     * Merge the two signals into one number.
-     *
-     * The todo list knows *what* is left, the clock knows *how long* the rest
-     * tends to take. Weighting the list higher keeps the bar honest, keeping a
-     * quarter of the clock keeps it moving while one item takes a while.
-     *
-     * @param timePercent - estimate from elapsed time.
-     * @param state - `todoProgress` result or `null`.
-     */
-    function blend(timePercent, state) {
-      const time = Number.isFinite(timePercent) ? timePercent : 0
-      if (state === null) return Math.min(RUNNING_CAP, Math.max(1, Math.ceil(time)))
-      const list = Number.isFinite(state?.percent) ? state.percent : 0
-      return Math.min(RUNNING_CAP, Math.max(1, Math.ceil(list * 0.75 + time * 0.25)))
-    }
-
-    /**
-     * Locale-neutral `m:ss` clock for the tooltip.
-     *
-     * @param ms - duration in ms.
-     */
+    /** Locale-neutral `m:ss` or `h:mm:ss` duration clock. */
     function clock(ms) {
-      const total = Number.isFinite(ms) ? Math.max(0, Math.round(ms / 1000)) : 0
-      const minutes = Math.floor(total / 60)
+      const total = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1000)) : 0
+      const hours = Math.floor(total / 3600)
+      const minutes = Math.floor((total % 3600) / 60)
       const seconds = total % 60
+      if (hours > 0) {
+        return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+      }
       return `${minutes}:${String(seconds).padStart(2, '0')}`
     }
 
@@ -579,11 +173,1088 @@ window.__ModuleLoader__.load({
       ))
     }
 
+    /**
+     * Exact progress from the current turn's todo list.
+     *
+     * Only completed rows count. In-progress rows are reported separately and
+     * never inflate the percentage. Percentage is floored so the number never
+     * claims more than the completed fraction.
+     *
+     * @param todos - `todos` projection value (`null` before the first write).
+     * @returns `{ percent, done, active, total }`, or `null` without a list.
+     */
+    function summarizeTodos(todos) {
+      if (!Array.isArray(todos) || todos.length === 0) return null
+      let done = 0
+      let active = 0
+      for (const item of todos) {
+        if (item === null || typeof item !== 'object') continue
+        if (item.status === 'completed') done += 1
+        else if (item.status === 'in_progress') active += 1
+      }
+      const total = todos.length
+      return { percent: Math.floor((done / total) * 100), done, active, total }
+    }
+
     /** Stable content fingerprint for stale-list detection across projection rebuilds. */
-    function printTodos(list) {
-      if (!Array.isArray(list)) return ''
+    function fingerprintTodos(list) {
+      if (!Array.isArray(list) || list.length === 0) return ''
       return list.map((item) => `${item?.status ?? '?'}:${String(item?.content ?? '')}`).join('\u0001')
     }
+
+    /** Languages the page prefers, most specific first. */
+    function pageLanguages() {
+      const languages = []
+      try {
+        if (typeof document !== 'undefined' && document.documentElement !== undefined
+          && typeof document.documentElement.lang === 'string' && document.documentElement.lang !== '') {
+          languages.push(document.documentElement.lang)
+        }
+      } catch {
+        // A host without documentElement simply falls through to navigator.
+      }
+      try {
+        if (typeof navigator !== 'undefined') {
+          if (typeof navigator.language === 'string' && navigator.language !== '') languages.push(navigator.language)
+          if (Array.isArray(navigator.languages)) {
+            for (const value of navigator.languages) if (typeof value === 'string' && value !== '') languages.push(value)
+          }
+        }
+      } catch {
+        // Ignore hostile navigator getters.
+      }
+      return languages.map((value) => value.toLowerCase())
+    }
+
+    /**
+     * Pick one localized string from a value that is either a string or a
+     * `{ en, [locale] }` display map (DeepSeek Harness 0.3.0-rc.2 approval
+     * `displayReason` shape).
+     */
+    function pickLocalized(value, languages = pageLanguages()) {
+      if (typeof value === 'string') return value.trim()
+      if (value === null || typeof value !== 'object') return ''
+      const keys = Object.keys(value).filter((key) => typeof value[key] === 'string' && value[key].trim() !== '')
+      if (keys.length === 0) return ''
+      const lower = new Map(keys.map((key) => [key.toLowerCase(), key]))
+      for (const raw of languages) {
+        const language = String(raw).toLowerCase()
+        if (lower.has(language)) return value[lower.get(language)].trim()
+        const base = language.split(/[-_]/)[0]
+        if (lower.has(base)) return value[lower.get(base)].trim()
+        for (const key of keys) {
+          if (key.toLowerCase().split(/[-_]/)[0] === base) return value[key].trim()
+        }
+      }
+      if (lower.has('en')) return value[lower.get('en')].trim()
+      return value[keys[0]].trim()
+    }
+
+    /** Active locale id from the injected DSH locale service, or ''. */
+    function hostLocaleId(locale) {
+      try {
+        if (locale === null || locale === undefined) return ''
+        const snapshot = typeof locale.getSnapshot === 'function' ? locale.getSnapshot() : undefined
+        const active = snapshot !== null && snapshot !== undefined && typeof snapshot.active === 'string'
+          ? snapshot.active
+          : (typeof locale.active === 'string' ? locale.active : '')
+        return active.trim() === '' ? '' : active
+      } catch {
+        return ''
+      }
+    }
+
+    /**
+     * Resolve a `displayReason` map through the injected DSH locale service
+     * (`ctx.locale.resolveText`, which follows the registered fallback chain)
+     * before falling back to page languages. Zero runtime imports: the
+     * service is optional and every call is guarded.
+     */
+    function displayText(value, locale) {
+      if (typeof value === 'string') return value.trim()
+      if (value === null || typeof value !== 'object') return ''
+      const active = hostLocaleId(locale)
+      if (active !== '' && typeof locale?.resolveText === 'function') {
+        try {
+          const resolved = locale.resolveText(value)
+          if (typeof resolved === 'string' && resolved.trim() !== '') return resolved.trim()
+        } catch {
+          // Fall through to page languages below.
+        }
+      }
+      return pickLocalized(value, active === '' ? pageLanguages() : [active, ...pageLanguages()])
+    }
+
+    /**
+     * Human-readable reason for a pending interaction. Approvals carry
+     * `displayReason: { en, [locale] }` (and an optional raw `reason`);
+     * questions and plan reviews carry no reason at all, so they get a
+     * generic domain copy instead of leaking an object into the UI.
+     */
+    function resolveReason(pending, tFn = fallbackT, locale = undefined) {
+      if (pending === null || pending === undefined || typeof pending !== 'object') return ''
+      const display = displayText(pending.displayReason, locale)
+      if (display !== '') return display
+      if (typeof pending.reason === 'string' && pending.reason.trim() !== '') return pending.reason.trim()
+      const translate = typeof tFn === 'function' ? tFn : fallbackT
+      switch (pending.kind) {
+        case 'approval': return translate('progress.blockedApproval')
+        case 'question': return translate('progress.blockedQuestion')
+        case 'plan-review': return translate('progress.blockedPlan')
+        default: return translate('progress.blockedGeneric')
+      }
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Time-prediction model and bounded local history
+     * ------------------------------------------------------------------ */
+
+    // Student-t one-sided 90% factor (two-sided 80% interval) by degrees of freedom.
+    const T80_BY_DF = [
+      0, 3.078, 1.886, 1.638, 1.533, 1.476, 1.440, 1.415, 1.397, 1.383, 1.372,
+      1.363, 1.356, 1.350, 1.345, 1.341, 1.337, 1.334, 1.331, 1.328, 1.325,
+      1.323, 1.321, 1.319, 1.318, 1.316, 1.315, 1.314, 1.313, 1.311, 1.310,
+    ]
+
+    function quantileSorted(sorted, p) {
+      if (!Array.isArray(sorted) || sorted.length === 0) return NaN
+      if (sorted.length === 1) return sorted[0]
+      const position = (sorted.length - 1) * p
+      const low = Math.floor(position)
+      const high = Math.ceil(position)
+      if (low === high) return sorted[low]
+      const weight = position - low
+      return sorted[low] + (sorted[high] - sorted[low]) * weight
+    }
+
+    function t80Factor(count) {
+      const df = Math.max(1, count - 1)
+      if (df < T80_BY_DF.length) return T80_BY_DF[df]
+      if (df <= 40) return 1.303
+      if (df <= 60) return 1.296
+      if (df <= 120) return 1.289
+      return 1.282
+    }
+
+    function cleanSamples(samples) {
+      if (!Array.isArray(samples)) return []
+      const out = []
+      for (const value of samples) {
+        if (typeof value !== 'number' || !Number.isFinite(value)) continue
+        if (value < MIN_SAMPLE_MS || value > MAX_SAMPLE_MS) continue
+        out.push(value)
+      }
+      return out.sort((left, right) => left - right)
+    }
+
+    /**
+     * Robust median + 80% prediction interval from one sample pool.
+     *
+     * Point estimate: median active duration. Interval: log-space robust
+     * dispersion (MAD, IQR and the sample standard deviation of log durations,
+     * with a documented 0.15 minimum log-dispersion uncertainty), Student-t
+     * small-sample factor, and the extra observation term sqrt(1 + 1/n). The
+     * sample-stdev term corrects the downward bias of MAD/IQR at small n so the
+     * interval stays near its nominal 80% coverage; no duration floor is
+     * applied besides the minimum learned sample length.
+     */
+    function estimateSamples(samples, source = 'session') {
+      const values = cleanSamples(samples)
+      if (values.length === 0) return null
+      const n = values.length
+      const center = quantileSorted(values, 0.5)
+      const logs = values.map((value) => Math.log(value))
+      const medLog = Math.log(center)
+      const q25 = quantileSorted(logs, 0.25)
+      const q75 = quantileSorted(logs, 0.75)
+      const deviations = logs.map((value) => Math.abs(value - medLog)).sort((left, right) => left - right)
+      const mad = 1.4826 * quantileSorted(deviations, 0.5)
+      const meanLog = logs.reduce((sum, value) => sum + value, 0) / n
+      const sdLog = n > 1
+        ? Math.sqrt(logs.reduce((sum, value) => sum + (value - meanLog) ** 2, 0) / (n - 1))
+        : 0
+      const sigma = Math.max(mad, (q75 - q25) / 1.349, sdLog, 0.15)
+      const half = t80Factor(n) * sigma * Math.sqrt(1 + 1 / n)
+      const centerMs = Math.max(1, Math.round(center))
+      const low = Math.max(MIN_SAMPLE_MS, Math.min(centerMs, Math.round(Math.exp(medLog - half))))
+      const high = Math.max(centerMs, Math.round(Math.exp(medLog + half)))
+      return { count: n, center: centerMs, low, high, sigma, source }
+    }
+
+    /**
+     * Hierarchical prediction: per-Session history first (>= MIN_SAMPLES),
+     * then global history (>= MIN_SAMPLES), otherwise cold-start learning.
+     */
+    function predictFromSamples(sessionSamples, globalSamples) {
+      const session = cleanSamples(sessionSamples)
+      const global = cleanSamples(globalSamples)
+      if (session.length >= MIN_SAMPLES) {
+        return {
+          available: true,
+          ...estimateSamples(session, 'session'),
+          sessionCount: session.length,
+          globalCount: global.length,
+          needed: MIN_SAMPLES,
+        }
+      }
+      if (global.length >= MIN_SAMPLES) {
+        return {
+          available: true,
+          ...estimateSamples(global, 'global'),
+          sessionCount: session.length,
+          globalCount: global.length,
+          needed: MIN_SAMPLES,
+        }
+      }
+      return {
+        available: false,
+        sessionCount: session.length,
+        globalCount: global.length,
+        needed: MIN_SAMPLES,
+        sampleCount: Math.max(session.length, global.length),
+      }
+    }
+
+    /** Updated remaining-time range once the point estimate has been exceeded. */
+    function overrunRemaining(prediction) {
+      const spread = Math.max(0, prediction.high - prediction.center)
+      const tail = Math.max(Math.round(spread), Math.round(prediction.center * 0.25), 15_000)
+      const low = Math.max(1_000, Math.min(tail, Math.ceil(tail * 0.25)))
+      return { low, high: tail }
+    }
+
+    let history = null
+    let historyLoaded = false
+
+    function storage() {
+      try {
+        if (typeof window !== 'undefined' && window.localStorage !== undefined && window.localStorage !== null) {
+          return window.localStorage
+        }
+      } catch {
+        // Storage access can be blocked by the host.
+      }
+      try {
+        if (typeof localStorage !== 'undefined' && localStorage !== null) return localStorage
+      } catch {
+        // Ignore blocked global storage.
+      }
+      return undefined
+    }
+
+    function sanitizeSampleList(value, limit) {
+      if (!Array.isArray(value)) return []
+      const out = []
+      for (const item of value) {
+        if (typeof item !== 'number' || !Number.isFinite(item)) continue
+        if (item < MIN_SAMPLE_MS || item > MAX_SAMPLE_MS) continue
+        out.push(Math.round(item))
+      }
+      return out.length > limit ? out.slice(out.length - limit) : out
+    }
+
+    function trimHistory() {
+      history.global = sanitizeSampleList(history.global, GLOBAL_SAMPLE_LIMIT)
+      const entries = Object.entries(history.sessions)
+      const next = {}
+      for (const [key, list] of entries.slice(-SESSION_HISTORY_LIMIT)) {
+        if (key === '' || key === '*') continue
+        const clean = sanitizeSampleList(list, SESSION_SAMPLE_LIMIT)
+        if (clean.length > 0) next[key] = clean
+      }
+      history.sessions = next
+    }
+
+    function saveHistory() {
+      const store = storage()
+      if (store === undefined) return false
+      try {
+        trimHistory()
+        store.setItem(HISTORY_KEY, JSON.stringify({
+          version: HISTORY_VERSION,
+          global: history.global,
+          sessions: history.sessions,
+        }))
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    function loadHistory() {
+      if (historyLoaded) return history
+      historyLoaded = true
+      history = { version: HISTORY_VERSION, global: [], sessions: {} }
+      const store = storage()
+      if (store === undefined) return history
+      try {
+        const raw = store.getItem(HISTORY_KEY)
+        if (raw !== null && raw !== '') {
+          const parsed = JSON.parse(raw)
+          if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            history.global = sanitizeSampleList(parsed.global, GLOBAL_SAMPLE_LIMIT)
+            const rawSessions = parsed.sessions
+            if (rawSessions !== null && typeof rawSessions === 'object' && !Array.isArray(rawSessions)) {
+              for (const [key, list] of Object.entries(rawSessions)) {
+                if (key === '' || key === '*') continue
+                const clean = sanitizeSampleList(list, SESSION_SAMPLE_LIMIT)
+                if (clean.length > 0) history.sessions[key] = clean
+              }
+            }
+            trimHistory()
+          }
+        }
+      } catch {
+        // Corrupt/cached data: restart from empty history.
+      }
+      // Migrate the old v1 learned averages as one initial sample per pool.
+      try {
+        const legacyRaw = store.getItem(LEGACY_HISTORY_KEY)
+        if (legacyRaw !== null && legacyRaw !== '') {
+          const parsed = JSON.parse(legacyRaw)
+          let migrated = false
+          if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            for (const [key, value] of Object.entries(parsed)) {
+              const avg = typeof value === 'number'
+                ? value
+                : (value !== null && typeof value === 'object' && Number.isFinite(value?.avg) ? value.avg : NaN)
+              if (!Number.isFinite(avg)) continue
+              const sample = Math.round(avg)
+              if (sample < MIN_SAMPLE_MS || sample > MAX_SAMPLE_MS) continue
+              if (key === '*') {
+                if (history.global.length === 0) {
+                  history.global.push(sample)
+                  migrated = true
+                }
+              } else if (key !== '' && history.sessions[key] === undefined) {
+                history.sessions[key] = [sample]
+                migrated = true
+              }
+            }
+          }
+          if (migrated) {
+            trimHistory()
+            // Keep the legacy key until v2 has actually been persisted. A
+            // blocked/quota-failing write must be retryable on the next mount.
+            if (!saveHistory()) return history
+          }
+          store.removeItem(LEGACY_HISTORY_KEY)
+        }
+      } catch {
+        // A corrupt legacy entry is left untouched and does not break the row.
+      }
+      return history
+    }
+
+    function addSample(sessionId, durationMs) {
+      const value = Number(durationMs)
+      if (!Number.isFinite(value) || value < MIN_SAMPLE_MS || value > MAX_SAMPLE_MS) return false
+      const hist = loadHistory()
+      const ms = Math.round(value)
+      hist.global.push(ms)
+      if (hist.global.length > GLOBAL_SAMPLE_LIMIT) hist.global.splice(0, hist.global.length - GLOBAL_SAMPLE_LIMIT)
+      const key = keyOf(sessionId)
+      if (key !== undefined) {
+        const existing = hist.sessions[key]
+        const list = existing === undefined ? [] : existing
+        if (existing !== undefined) {
+          // True LRU: a new sample moves this Session to the most-recent end
+          // of the persisted object order.
+          delete hist.sessions[key]
+        }
+        hist.sessions[key] = list
+        list.push(ms)
+        if (list.length > SESSION_SAMPLE_LIMIT) list.splice(0, list.length - SESSION_SAMPLE_LIMIT)
+        const keys = Object.keys(hist.sessions)
+        if (keys.length > SESSION_HISTORY_LIMIT) {
+          for (const stale of keys.slice(0, keys.length - SESSION_HISTORY_LIMIT)) delete hist.sessions[stale]
+        }
+      }
+      saveHistory()
+      notify()
+      return true
+    }
+
+    function predictDuration(sessionId) {
+      const hist = loadHistory()
+      const key = keyOf(sessionId)
+      const sessionSamples = key !== undefined && hist.sessions[key] !== undefined ? hist.sessions[key] : []
+      return predictFromSamples(sessionSamples, hist.global)
+    }
+
+    function inspectHistory() {
+      const hist = loadHistory()
+      const sessions = {}
+      for (const [key, list] of Object.entries(hist.sessions)) sessions[key] = [...list]
+      return { global: [...hist.global], sessions }
+    }
+
+    function resetHistoryCache() {
+      history = null
+      historyLoaded = false
+    }
+
+    /** Normalize the host `taskProgressTurn` projection value; undefined when absent. */
+    function normalizeOutcome(value) {
+      if (value === null || value === undefined || typeof value !== 'object') return undefined
+      if (typeof value.running !== 'boolean') return undefined
+      if (typeof value.endedCount !== 'number' || !Number.isSafeInteger(value.endedCount) || value.endedCount < 0) {
+        return undefined
+      }
+      return {
+        running: value.running,
+        endedCount: value.endedCount,
+        lastKind: typeof value.lastKind === 'string' ? value.lastKind : null,
+      }
+    }
+
+    /** Map a Host turn-end reason to the terminal flash phase. */
+    function outcomeTerminalKind(lastKind) {
+      switch (lastKind) {
+        case 'completed': return 'done'
+        case 'error': return 'failed'
+        case 'aborted': return 'cancelled'
+        case 'blocked': return 'blocked'
+        default: return 'ended'
+      }
+    }
+
+    /**
+     * Interpret the Host projection for a turn boundary / terminal display.
+     * `pending` means the projection exists but has not advanced past the
+     * baseline captured at turn start, so the outcome must not be guessed.
+     * `advanced` reports how many turn/end markers were skipped since the
+     * baseline; >1 means multiple turns coalesced and must not be learned.
+     */
+    function interpretOutcome(rec, outcome) {
+      if (outcome === undefined) return null
+      const baseline = rec === null || rec === undefined ? undefined : rec.outcomeBaseline
+      if (baseline === undefined) {
+        if (outcome.running === true) return { pending: true, baseline: outcome.endedCount, advanced: null }
+        return { pending: false, kind: outcomeTerminalKind(outcome.lastKind), advanced: null }
+      }
+      if (outcome.endedCount > baseline) {
+        return {
+          pending: false,
+          kind: outcomeTerminalKind(outcome.lastKind),
+          advanced: outcome.endedCount - baseline,
+        }
+      }
+      return { pending: true, advanced: 0 }
+    }
+
+    /**
+     * Terminal flash phase for the current ended turn. Host projection wins
+     * whenever it is available; only a completely absent projection falls
+     * back to the local lastAgentError baseline.
+     */
+    function terminalPhaseFor(rec, explicitError, outcome) {
+      const interpretation = interpretOutcome(rec, outcome)
+      if (interpretation !== null) {
+        if (interpretation.pending) return 'pending'
+        return interpretation.kind
+      }
+      if (rec !== null && rec !== undefined && rec.outcomeSeen === true) return 'pending'
+      if (rec !== null && rec !== undefined && explicitError !== undefined && turnFailed(rec, explicitError)) {
+        return 'failed'
+      }
+      return 'done'
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Unified turn tracker
+     *
+     * ONE module-level tracker owns every session's turn identity, start clock,
+     * waiting intervals and stale-todo guards. The global `sessions` snapshot
+     * and the mounted row both feed the same idempotent `observeRunning`
+     * transition function; no work is performed twice.
+     * ------------------------------------------------------------------ */
+
+    const sessions = new Map()
+    /**
+     * Lightweight membership of Sessions last seen idle in the global list.
+     * Listed idle Sessions do NOT get a heavy record until they start running
+     * or the row observes them; this set only preserves idle→running detection.
+     */
+    let knownIdle = new Set()
+    const listeners = new Set()
+    const pendingGlobal = new Set()
+    const pendingRow = new Map()
+    /** Set by `apply`: the injected DSH locale service for reason localization. */
+    let localeService = undefined
+    /** Session currently mounted in the row; never evicted by record pruning. */
+    let currentSessionKey = undefined
+    let touchCounter = 0
+
+    function keyOf(sessionId) {
+      if (sessionId === undefined || sessionId === null) return undefined
+      return String(sessionId)
+    }
+
+    /** Monotonic clock, or null when the host has no usable `performance.now`. */
+    function monoNow() {
+      try {
+        if (typeof window !== 'undefined' && window.performance !== undefined
+          && typeof window.performance.now === 'function') {
+          const value = window.performance.now()
+          if (Number.isFinite(value)) return value
+        }
+      } catch {
+        // Broken clock: fall back to wall time only.
+      }
+      return null
+    }
+
+    function notify() {
+      for (const listener of [...listeners]) {
+        try {
+          listener()
+        } catch {
+          // A UI subscriber must never break tracking.
+        }
+      }
+    }
+
+    function subscribe(listener) {
+      if (typeof listener !== 'function') return () => {}
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    }
+
+    function createRecord(sessionKey) {
+      return {
+        sessionKey,
+        running: false,
+        turnId: 0,
+        turnKey: null,
+        observedStart: false,
+        startWall: 0,
+        startMono: null,
+        blockedOpen: false,
+        blockedOpenWall: 0,
+        blockedOpenMono: null,
+        blockedWall: 0,
+        blockedMono: 0,
+        clockFault: false,
+        lastError: undefined,
+        errorBaseline: null,
+        lastTodo: undefined,
+        todoBaseline: undefined,
+        todoReleased: true,
+        outcomeSeen: false,
+        outcomeBaseline: undefined,
+        pendingSample: null,
+        lastActiveMs: null,
+        terminalKind: null,
+        touch: 0,
+      }
+    }
+
+    function pruneSessions(keepKey) {
+      if (sessions.size <= MAX_SESSIONS) return
+      const candidates = []
+      for (const [key, rec] of sessions) {
+        if (key === keepKey || key === currentSessionKey || rec.running === true) continue
+        candidates.push([rec.touch, key])
+      }
+      if (candidates.length === 0) return
+      candidates.sort((left, right) => left[0] - right[0])
+      let backlog = sessions.size - MAX_SESSIONS
+      for (const [, key] of candidates) {
+        if (backlog <= 0) break
+        sessions.delete(key)
+        backlog -= 1
+      }
+    }
+
+    function effectiveBlocked(key) {
+      return pendingGlobal.has(key) || pendingRow.get(key) === true
+    }
+
+    /**
+     * Start or stop the waiting-interaction clock for one running turn.
+     *
+     * @returns whether the displayed elapsed time changed.
+     */
+    function applyBlocked(key, blocked) {
+      const rec = sessions.get(key)
+      if (rec === undefined || rec.running !== true) return false
+      const nowWall = Date.now()
+      const nowMono = monoNow()
+      if (blocked) {
+        if (rec.blockedOpen) return false
+        rec.blockedOpen = true
+        rec.blockedOpenWall = nowWall
+        rec.blockedOpenMono = nowMono
+        rec.touch = ++touchCounter
+        return true
+      }
+      if (!rec.blockedOpen) return false
+      const wallDelta = nowWall - rec.blockedOpenWall
+      if (!Number.isFinite(wallDelta) || wallDelta < 0) rec.clockFault = true
+      else rec.blockedWall += wallDelta
+      if (rec.blockedOpenMono !== null && nowMono !== null) {
+        const monoDelta = nowMono - rec.blockedOpenMono
+        if (!Number.isFinite(monoDelta) || monoDelta < 0) rec.clockFault = true
+        else rec.blockedMono += monoDelta
+      }
+      rec.blockedOpen = false
+      rec.blockedOpenWall = 0
+      rec.blockedOpenMono = null
+      rec.touch = ++touchCounter
+      return true
+    }
+
+    function startTurn(key, rec, observed, nowWall, nowMono, previousError, todo, outcome) {
+      if (rec.pendingSample !== null && outcome !== undefined) resolvePendingSample(rec, outcome)
+      rec.pendingSample = null
+      rec.turnId += 1
+      rec.running = true
+      rec.observedStart = observed === true
+      rec.startWall = nowWall
+      rec.startMono = nowMono
+      rec.blockedOpen = false
+      rec.blockedOpenWall = 0
+      rec.blockedOpenMono = null
+      rec.blockedWall = 0
+      rec.blockedMono = 0
+      rec.clockFault = false
+      // Only a previously observed error value is a baseline. With no earlier
+      // observation the baseline is null; a current snapshot error (for
+      // example an error arriving together with the running edge) is never
+      // mistaken for the baseline.
+      rec.errorBaseline = previousError === undefined ? null : previousError
+      const baselineTodo = todo !== undefined ? todo : rec.lastTodo
+      rec.todoBaseline = baselineTodo
+      rec.todoReleased = observed !== true || baselineTodo === undefined || baselineTodo === ''
+      rec.outcomeSeen = outcome !== undefined
+      // The first observed endedCount is the baseline: the turn completes only
+      // when the count advances. This is conservative if an outcome is already
+      // current (the sample is held pending) and correct if it is a stale value
+      // from before this turn's turn/start projection update.
+      rec.outcomeBaseline = outcome !== undefined ? outcome.endedCount : undefined
+      rec.pendingSample = null
+      rec.lastActiveMs = null
+      rec.terminalKind = null
+      // The key carries the turn identity and the observed start (or
+      // `unknown`), so a new turn can never inherit the previous hold state.
+      rec.turnKey = `${key}|${rec.turnId}|${observed === true ? String(nowWall) : 'unknown'}`
+      rec.touch = ++touchCounter
+      if (effectiveBlocked(key)) {
+        rec.blockedOpen = true
+        rec.blockedOpenWall = nowWall
+        rec.blockedOpenMono = nowMono
+      }
+      notify()
+    }
+
+    function endTurn(rec) {
+      rec.running = false
+      rec.blockedOpen = false
+      rec.blockedOpenWall = 0
+      rec.blockedOpenMono = null
+      rec.touch = ++touchCounter
+      // `turnKey` stays as the identity of the ended turn for the finish hold.
+      notify()
+    }
+
+    function normalizeError(value) {
+      if (value === undefined) return undefined
+      if (value === null) return null
+      return String(value)
+    }
+
+    /** Release the stale-todo guard on clear or rewrite. */
+    function updateTodoGuard(rec, fingerprint) {
+      if (fingerprint === undefined) return
+      rec.lastTodo = fingerprint
+      if (rec.todoReleased) return
+      if (fingerprint === '') {
+        rec.todoReleased = true
+        return
+      }
+      if (rec.todoBaseline !== undefined && fingerprint !== rec.todoBaseline) {
+        rec.todoReleased = true
+      }
+    }
+
+    /** Resolve a pending completed-turn sample once the host outcome advances. */
+    function resolvePendingSample(rec, outcome) {
+      const pending = rec.pendingSample
+      if (pending === null || pending === undefined) return
+      if (outcome.endedCount <= pending.baseline) return
+      rec.pendingSample = null
+      // If more than one turn ended between observations, the latest kind
+      // cannot be attributed to this sample safely: skip it.
+      if (outcome.endedCount - pending.baseline > 1) return
+      if (outcome.lastKind === 'completed' && rec.observedStart === true) {
+        addSample(rec.sessionKey, pending.activeMs)
+      }
+    }
+
+    /**
+     * Decide whether an ended observed turn becomes a learning sample.
+     *
+     * The host `taskProgressTurn` projection is authoritative when present
+     * (completed vs error/aborted/blocked). Without any host outcome the
+     * mounted row falls back to the client lastAgentError baseline; background
+     * turns without the projection are not learned rather than guessed.
+     */
+    function finalizeLearning(rec, activeMs, explicitError, outcome) {
+      rec.pendingSample = null
+      if (rec.observedStart !== true) return
+      if (activeMs === null || activeMs < MIN_SAMPLE_MS || activeMs > MAX_SAMPLE_MS) return
+      const interpretation = interpretOutcome(rec, outcome)
+      if (interpretation !== null) {
+        rec.outcomeSeen = true
+        if (interpretation.baseline !== undefined) rec.outcomeBaseline = interpretation.baseline
+        if (interpretation.pending) {
+          if (rec.outcomeBaseline !== undefined) {
+            rec.pendingSample = { turnKey: rec.turnKey, activeMs, baseline: rec.outcomeBaseline }
+          }
+          return
+        }
+        if (interpretation.advanced !== null && interpretation.advanced !== 1) return
+        // The Host outcome is authoritative when present: local error changes
+        // do not veto a completed outcome (or turn another outcome into success).
+        if (outcome.lastKind === 'completed') addSample(rec.sessionKey, activeMs)
+        return
+      }
+      if (rec.outcomeSeen) {
+        if (rec.outcomeBaseline !== undefined) {
+          rec.pendingSample = { turnKey: rec.turnKey, activeMs, baseline: rec.outcomeBaseline }
+        }
+        return
+      }
+      // Projection absent: fall back to the mounted row's local error baseline.
+      if (explicitError === undefined || turnFailed(rec, explicitError)) return
+      addSample(rec.sessionKey, activeMs)
+    }
+
+    /** Set the terminal flash phase for a just-ended turn. */
+    function finalizeTerminal(rec, explicitError, outcome) {
+      const interpretation = interpretOutcome(rec, outcome)
+      if (interpretation !== null) {
+        rec.outcomeSeen = true
+        if (interpretation.baseline !== undefined) rec.outcomeBaseline = interpretation.baseline
+        rec.terminalKind = interpretation.pending ? 'pending' : interpretation.kind
+        return
+      }
+      if (rec.outcomeSeen) {
+        rec.terminalKind = 'pending'
+        return
+      }
+      rec.terminalKind = explicitError !== undefined && turnFailed(rec, explicitError)
+        ? 'failed'
+        : 'done'
+    }
+
+    /**
+     * Idempotent running-state transition for one session.
+     *
+     * A turn first seen already running has an unknown start: only a turn this
+     * page watched go from idle to running is timed. That makes page reloads
+     * and background turns honest without any cross-reload persistence.
+     */
+    function observeRunning(sessionId, running, errorValue, todoFingerprint, outcomeValue, skipPrune = false) {
+      const key = keyOf(sessionId)
+      if (key === undefined) return null
+      const error = normalizeError(errorValue)
+      const todo = typeof todoFingerprint === 'string' ? todoFingerprint : undefined
+      const outcome = normalizeOutcome(outcomeValue)
+      const nowWall = Date.now()
+      const nowMono = monoNow()
+      let terminalChanged = false
+      let rec = sessions.get(key)
+      const existed = rec !== undefined
+      // Capture the previously observed error before overwriting lastError.
+      const previousError = rec === undefined ? undefined : rec.lastError
+      if (rec === undefined) {
+        rec = createRecord(key)
+        sessions.set(key, rec)
+      }
+      rec.touch = ++touchCounter
+      if (error !== undefined) rec.lastError = error
+      if (todo !== undefined) rec.lastTodo = todo
+      if (outcome !== undefined) {
+        rec.outcomeSeen = true
+        if (rec.pendingSample !== null) resolvePendingSample(rec, outcome)
+        if (rec.running === true && rec.outcomeBaseline === undefined) {
+          rec.outcomeBaseline = outcome.endedCount
+        }
+        if (rec.running !== true && rec.terminalKind === 'pending') {
+          const interpretation = interpretOutcome(rec, outcome)
+          if (interpretation !== null) {
+            if (interpretation.baseline !== undefined) rec.outcomeBaseline = interpretation.baseline
+            if (!interpretation.pending) {
+              rec.terminalKind = interpretation.kind
+              terminalChanged = true
+            }
+          }
+        }
+      }
+      if (running === true) {
+        if (rec.running !== true) {
+          startTurn(key, rec, existed, nowWall, nowMono, previousError, todo, outcome)
+          if (!skipPrune) pruneSessions(key)
+        } else {
+          updateTodoGuard(rec, todo)
+        }
+      } else if (rec.running === true) {
+        const activeMs = activeElapsedFor(rec, nowWall, nowMono)
+        rec.lastActiveMs = activeMs
+        finalizeLearning(rec, activeMs, error, outcome)
+        finalizeTerminal(rec, error, outcome)
+        endTurn(rec)
+      } else {
+        if (!skipPrune) pruneSessions(key)
+      }
+      if (terminalChanged) notify()
+      return rec
+    }
+
+    /**
+     * Fold one `sessions.list` snapshot into the unified tracker in O(list).
+     *
+     * Listed idle Sessions stay lightweight (membership only) and are never
+     * given a heavy record. The row's `useSession` is the authoritative running
+     * source for the current Session; the global snapshot only drives
+     * background Sessions. Pruning runs once at the end of the snapshot.
+     *
+     * @param byId - session summaries keyed by id (`running` is used).
+     * @param projectionsBySession - optional full projection snapshot; its
+     *   `todos` value seeds the stale-list baseline for background turns.
+     */
+    function observeSessions(byId, projectionsBySession) {
+      if (byId === null || typeof byId !== 'object') return
+      const projected = new Map()
+      const outcomes = new Map()
+      if (projectionsBySession !== null && projectionsBySession !== undefined
+        && typeof projectionsBySession === 'object') {
+        for (const key of Object.keys(projectionsBySession)) {
+          const values = projectionsBySession[key]?.values
+          if (values !== null && values !== undefined && typeof values === 'object'
+            && Object.prototype.hasOwnProperty.call(values, 'todos')) {
+            projected.set(key, fingerprintTodos(values.todos))
+          }
+          if (values !== null && values !== undefined && typeof values === 'object'
+            && Object.prototype.hasOwnProperty.call(values, PROJECTION_KEY)) {
+            outcomes.set(key, values[PROJECTION_KEY])
+          }
+        }
+      }
+      const outcomeFor = (key, summary) => {
+        if (outcomes.has(key)) return outcomes.get(key)
+        const fromSummary = summary?.projectionValues?.[PROJECTION_KEY]
+        return fromSummary
+      }
+      const nextIdle = new Set()
+      for (const key of Object.keys(byId)) {
+        const summary = byId[key]
+        if (summary === null || summary === undefined || typeof summary !== 'object') continue
+        // Subagent Sessions are nested model work, not a user request/turn:
+        // never let their durations enter the user's Session/global history.
+        if (summary.origin === 'subagent') {
+          sessions.delete(key)
+          continue
+        }
+        const todo = projected.has(key) ? projected.get(key) : undefined
+        const outcome = outcomeFor(key, summary)
+        if (key === currentSessionKey) {
+          // The mounted row owns its current Session's running/error/todo
+          // source (useSession + useProjection). Ignore the lagging display
+          // summary so the two sources can never fight over the same record.
+          if (summary.running !== true) nextIdle.add(key)
+          continue
+        }
+        if (summary.running === true) {
+          if (!sessions.has(key) && knownIdle.has(key)) {
+            // Previously seen idle in the list: create the record first so the
+            // transition is observed (known start) rather than first-seen.
+            sessions.set(key, createRecord(key))
+          }
+          observeRunning(key, true, undefined, todo, outcome, true)
+        } else {
+          nextIdle.add(key)
+          if (sessions.has(key)) observeRunning(key, false, undefined, todo, outcome, true)
+        }
+      }
+      for (const [key, rec] of [...sessions]) {
+        if (key === currentSessionKey) continue
+        if (rec.running === true && !nextIdle.has(key) && byId[key]?.running !== true) {
+          const outcome = outcomes.has(key) ? outcomes.get(key) : undefined
+          observeRunning(key, false, undefined, undefined, outcome, true)
+        }
+      }
+      knownIdle = nextIdle
+      pruneSessions(undefined)
+    }
+
+    function setRowPending(sessionId, blocked) {
+      const key = keyOf(sessionId)
+      if (key === undefined) return
+      const before = effectiveBlocked(key)
+      if (blocked === true) pendingRow.set(key, true)
+      else pendingRow.delete(key)
+      const after = effectiveBlocked(key)
+      if (before !== after && applyBlocked(key, after)) notify()
+    }
+
+    function setCurrentSession(sessionId) {
+      currentSessionKey = keyOf(sessionId)
+    }
+
+    function clearCurrentSession(sessionId) {
+      const key = keyOf(sessionId)
+      if (currentSessionKey === key) currentSessionKey = undefined
+    }
+
+    /** Replace the set of sessions with a globally pending interaction. */
+    function replaceGlobalPending(keys) {
+      const next = new Set()
+      if (keys !== null && keys !== undefined) {
+        for (const value of keys) {
+          const key = keyOf(value)
+          if (key !== undefined) next.add(key)
+        }
+      }
+      const all = new Set([...pendingGlobal, ...next])
+      let changed = false
+      for (const key of all) {
+        const before = effectiveBlocked(key)
+        if (next.has(key)) pendingGlobal.add(key)
+        else pendingGlobal.delete(key)
+        const after = effectiveBlocked(key)
+        if (before !== after && applyBlocked(key, after)) changed = true
+      }
+      if (changed) notify()
+    }
+
+    /** Active working time for a running turn record, excluding user waits. */
+    function activeElapsedFor(rec, nowWall, nowMono) {
+      if (rec === undefined || rec.running !== true) return null
+      if (rec.observedStart !== true || rec.clockFault) return null
+      let blockedWall = rec.blockedWall
+      let blockedMono = rec.blockedMono
+      if (rec.blockedOpen) {
+        const openWall = nowWall - rec.blockedOpenWall
+        if (!Number.isFinite(openWall) || openWall < 0) {
+          rec.clockFault = true
+          return null
+        }
+        blockedWall += openWall
+        if (rec.blockedOpenMono !== null && nowMono !== null) {
+          const openMono = nowMono - rec.blockedOpenMono
+          if (!Number.isFinite(openMono) || openMono < 0) {
+            rec.clockFault = true
+            return null
+          }
+          blockedMono += openMono
+        }
+      }
+      const rawWall = nowWall - rec.startWall - blockedWall
+      if (!Number.isFinite(rawWall) || rawWall < 0) {
+        rec.clockFault = true
+        return null
+      }
+      let value = rawWall
+      if (rec.startMono !== null && nowMono !== null) {
+        const rawMono = nowMono - rec.startMono - blockedMono
+        if (!Number.isFinite(rawMono) || rawMono < 0) {
+          rec.clockFault = true
+          return null
+        }
+        if (Math.abs(rawWall - rawMono) > CLOCK_SKEW_MS) {
+          rec.clockFault = true
+          return null
+        }
+        value = rawMono
+      }
+      return Math.max(0, Math.round(value))
+    }
+
+    /**
+     * Active elapsed time for a running Session, or `null` when the start was
+     * not observed here or the clock jumped. It is an internal input for
+     * remaining-time prediction and learning, never the primary label.
+     */
+    function elapsedOf(sessionId) {
+      const key = keyOf(sessionId)
+      if (key === undefined) return null
+      const rec = sessions.get(key)
+      if (rec === undefined || rec.running !== true) return null
+      return activeElapsedFor(rec, Date.now(), monoNow())
+    }
+
+    function peek(sessionId) {
+      const key = keyOf(sessionId)
+      if (key === undefined) return null
+      return sessions.get(key) ?? null
+    }
+
+    function turnKeyOf(sessionId) {
+      const rec = peek(sessionId)
+      return rec !== null && typeof rec.turnKey === 'string' ? rec.turnKey : null
+    }
+
+    /**
+     * The todo summary to display, or `null` when no list can be trusted for
+     * this turn. A turn first observed while already running trusts the host's
+     * projection (the `todos` fold is cleared by `turn/start`). A turn with an
+     * unknown start baseline (for example a background turn whose projection
+     * was not available at start) trusts the current projection once it is
+     * visible; a known non-empty baseline is released only by a clear or a
+     * different rewrite.
+     */
+    function trustedTodos(rec, todos) {
+      const summary = summarizeTodos(todos)
+      if (summary === null) return null
+      if (rec === null || rec === undefined) return null
+      if (rec.observedStart !== true) return summary
+      if (rec.todoReleased || rec.todoBaseline === undefined) return summary
+      const fingerprint = fingerprintTodos(todos)
+      if (fingerprint !== rec.todoBaseline) return summary
+      return null
+    }
+
+    /** Whether the current error value was introduced during this turn. */
+    function turnFailed(rec, agentError) {
+      if (rec === null || rec === undefined) return false
+      if (agentError === null || agentError === undefined) return false
+      return agentError !== rec.errorBaseline
+    }
+
+    function stats() {
+      return { records: sessions.size, knownIdle: knownIdle.size }
+    }
+
+    function resetTracker() {
+      sessions.clear()
+      knownIdle = new Set()
+      currentSessionKey = undefined
+      pendingGlobal.clear()
+      pendingRow.clear()
+      listeners.clear()
+    }
+
+    function setTimer(fn, ms) {
+      if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+        return window.setTimeout(fn, ms)
+      }
+      return setTimeout(fn, ms)
+    }
+
+    function clearTimer(id) {
+      if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+        window.clearTimeout(id)
+      } else {
+        clearTimeout(id)
+      }
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Rendering
+     * ------------------------------------------------------------------ */
 
     /**
      * One bar + label row.
@@ -596,7 +1267,7 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         {
-          className: `dsh-rp is-${state}`,
+          className: `dsh-rp is-${state}${indeterminate ? ' is-indeterminate' : ''}`,
           'data-dsh-rp': VERSION,
           role: 'progressbar',
           'aria-label': ariaLabel ?? label,
@@ -620,8 +1291,8 @@ window.__ModuleLoader__.load({
         h(
           'span',
           { className: 'dsh-rp-label' },
-          // Two spans, not one string: on a narrow composer the count may be
-          // ellipsized, while the percentage must never be clipped.
+          // Two spans, not one string: on a narrow composer the supporting
+          // text may be ellipsized, while the main label is never clipped.
           h('span', { className: 'dsh-rp-pct' }, label),
           spoken === label
             ? null
@@ -634,304 +1305,377 @@ window.__ModuleLoader__.load({
      * The dock entry: one row while the agent works, nothing otherwise.
      *
      * @param props - session-scoped slot props: `{ useSession, useProjection,
-     *   sessionId, t }`. Every one of them is optional in a degraded host.
+     *   useSessionStatus, sessionId, t }`. Every one of them is optional in a
+     *   degraded host.
      */
-    function RequestProgress({ useSession, useProjection, useSessions, useSessionStatus, sessionId, t }) {
+    function RequestProgress({ useSession, useProjection, useSessionStatus, sessionId, t }) {
       // Hooks must run unconditionally: a host without a prop gets an inert one.
       const readSession = typeof useSession === 'function' ? useSession : inert
       const readProjection = typeof useProjection === 'function' ? useProjection : noopProjection
-      const readSessions = typeof useSessions === 'function' ? useSessions : inert
       const readStatus = typeof useSessionStatus === 'function' ? useSessionStatus : inert
 
-      const running = readSession((snapshot) => snapshot.running === true) === true
-      const waiting = readSession((snapshot) => snapshot.awaitingFirstTurn === true) === true
-      const failed = readSession((snapshot) => snapshot.lastAgentError !== undefined && snapshot.lastAgentError !== null) === true
-      const pending = readStatus((snapshot) => (
-        sessionId === undefined || typeof snapshot?.get !== 'function'
-          ? undefined
-          : snapshot.get(sessionId)?.pendingInteraction
-      ))
+      const running = readSession((snapshot) => snapshot?.running === true) === true
+      const waiting = readSession((snapshot) => snapshot?.awaitingFirstTurn === true) === true
+      // A subagent conversation is nested model work, not a user request/turn.
+      const subagent = readSession((snapshot) => (
+        snapshot?.subagent !== null && snapshot?.subagent !== undefined
+      )) === true
+      const agentErrorRaw = readSession((snapshot) => {
+        const value = snapshot?.lastAgentError
+        return value === undefined || value === null ? null : String(value)
+      })
+      const agentError = typeof agentErrorRaw === 'string' ? agentErrorRaw : null
+      const pending = readStatus((snapshot) => {
+        if (sessionId === undefined || snapshot === null || snapshot === undefined) return undefined
+        if (typeof snapshot.get === 'function') return snapshot.get(sessionId)?.pendingInteraction
+        if (typeof snapshot === 'object') return snapshot[sessionId]?.pendingInteraction
+        return undefined
+      })
       // An approval/question/plan interaction: the agent is blocked on the
       // person, so the clock must not pretend the request is still advancing.
       const blocked = pending !== undefined && pending !== null
       const todos = readProjection('todos') ?? null
-      // Every Session's summary, not just this one: a turn that starts while you
-      // are looking at another Session still gets its clock.
-      const sessionsById = readSessions((snapshot) => snapshot.byId)
+      const turnProjection = readProjection(PROJECTION_KEY) ?? null
 
-      const [view, setView] = useState({ percent: 0, phase: 'idle', done: null, total: null, session: undefined })
-      const startRef = useRef(0)
-      const exactRef = useRef(false)
-      // Seeded with the first render's value: a turn already running when the
-      // row mounts is not a transition, so its start stays unverified.
+      const [, setVersion] = useState(0)
+      const [, setTick] = useState(0)
+      const [flash, setFlash] = useState(null)
       const prevRunningRef = useRef(running)
-      const highRef = useRef(0)
-      const sessionRef = useRef(sessionId)
-      const todosRef = useRef(todos)
-      const startPrintRef = useRef('')
-      const etaRef = useRef(ETA_DEFAULT)
-      // Time spent waiting on the person: subtracted from the displayed clock
-      // and recorded so the turn never becomes a duration sample.
-      const blockedAtRef = useRef(0)
-      const blockedMsRef = useRef(0)
-      const blockedRef = useRef(blocked)
-      blockedRef.current = blocked
-      todosRef.current = todos
+      const prevSessionRef = useRef(sessionId)
+      const endedRef = useRef(null)
+      const rec = sessionId !== undefined ? peek(sessionId) : null
+      const recRunning = rec === null ? null : rec.running
+      const live = running === true && rec !== null && rec.running === true
+      const elapsed = running && sessionId !== undefined ? elapsedOf(sessionId) : null
+      const outcome = normalizeOutcome(turnProjection)
+      const terminalKind = terminalPhaseFor(rec, agentError, outcome)
 
-      // Keep the tracker fed before the clock reads it.
+      // Subscribe first so tracker transitions caused by the effects below
+      // trigger a render in the same React commit cycle.
+      useEffect(() => subscribe(() => setVersion((value) => value + 1)), [])
       useEffect(() => {
-        observeSessions(sessionsById)
-      }, [sessionsById])
-
-      // A turn that ever waited on the person is excluded from the average.
-      // The same effect freezes the displayed clock the moment the block
-      // starts, instead of waiting for the next one-second tick.
-      useEffect(() => {
-        if (blocked) {
-          noteBlockedTurn(sessionId, startRef.current)
-          if (blockedAtRef.current === 0) blockedAtRef.current = Date.now()
-        } else if (blockedAtRef.current !== 0) {
-          blockedMsRef.current += Date.now() - blockedAtRef.current
-          blockedAtRef.current = 0
-        }
-      }, [blocked, sessionId])
+        const locale = localeService
+        if (locale === undefined || typeof locale.subscribe !== 'function') return undefined
+        return locale.subscribe(() => setVersion((value) => value + 1))
+      }, [])
 
       useEffect(() => {
-        const wasRunning = prevRunningRef.current
+        setCurrentSession(sessionId)
+        return () => { clearCurrentSession(sessionId) }
+      }, [sessionId])
+
+      useEffect(() => {
+        if (sessionId === undefined || subagent) return
+        // `recRunning` reasserts the row's own running source when a background
+        // observation or stale record left the record out of sync.
+        observeRunning(sessionId, running === true, agentError, fingerprintTodos(todos), turnProjection)
+      }, [sessionId, running, agentError, todos, recRunning, turnProjection, subagent])
+
+      useEffect(() => {
+        if (sessionId === undefined || subagent) return undefined
+        setRowPending(sessionId, blocked === true)
+        return () => { setRowPending(sessionId, false) }
+      }, [sessionId, blocked, subagent])
+
+      // Turn-end / late-error state machine. The hold is keyed by
+      // session + turn identity and only exists while the row is not running,
+      // so a new turn starting inside the hold can never flash the old 100% or
+      // the old red failure.
+      useEffect(() => {
+        const previousSession = prevSessionRef.current
+        const wasRunning = prevRunningRef.current === true
+        const switched = previousSession !== sessionId
+        prevSessionRef.current = sessionId
         prevRunningRef.current = running
-        // A different Session means a different clock. `switched` also keeps a
-        // pre-existing turn's guess from being promoted to an exact start.
-        const switched = sessionRef.current !== sessionId
-        if (switched) {
-          sessionRef.current = sessionId
-          startRef.current = 0
-          highRef.current = 0
+
+        if (switched || sessionId === undefined || subagent) {
+          endedRef.current = null
+          setFlash((previous) => (previous === null ? previous : null))
+          return
         }
+        if (running || waiting) {
+          endedRef.current = null
+          setFlash((previous) => (previous === null ? previous : null))
+          return
+        }
+        if (wasRunning) {
+          const key = turnKeyOf(sessionId) ?? `${String(sessionId)}|ended|${Date.now()}`
+          endedRef.current = { sessionId, turnKey: key }
+        }
+        const ended = endedRef.current
+        if (ended === null || ended === undefined || ended.sessionId !== sessionId) return
+        if (terminalKind === 'pending') {
+          setFlash((previous) => (previous === null ? previous : null))
+          return
+        }
+        setFlash((previous) => {
+          if (previous !== null && previous.sessionId === sessionId && previous.turnKey === ended.turnKey) {
+            return previous.phase === terminalKind ? previous : { ...previous, phase: terminalKind }
+          }
+          return { sessionId, turnKey: ended.turnKey, phase: terminalKind }
+        })
+      }, [running, sessionId, terminalKind, waiting, subagent])
 
-        if (running && sessionId === undefined) return undefined
-
-        if (running) {
-          if (startRef.current === 0) {
-            const turn = startOf(sessionId)
-            startRef.current = turn.startedAt
-            // A transition this row watched on the same Session (idle →
-            // running) is exact even when the tracker had to guess.
-            exactRef.current = turn.exact || (!switched && wasRunning === false)
-            blockedAtRef.current = 0
-            blockedMsRef.current = 0
-            if (blockedRef.current) noteBlockedTurn(sessionId, startRef.current)
-          }
-          let lastBeat = Date.now()
-          const runningTurn = runningSince.get(String(sessionId))
-          highRef.current = runningTurn === undefined ? 0 : runningTurn.high ?? 0
-          etaRef.current = etaOf(sessionId)
-          // A list left over from the previous turn reads "5/5 done" the moment
-          // this one starts. Trust it only once its content changes.
-          startPrintRef.current = printTodos(todosRef.current)
-
-          let timer = 0
-          const step = () => {
-            const now = Date.now()
-            if (now - lastBeat > TURN_HEARTBEAT_MS) {
-              lastBeat = now
-              saveTurn(sessionId, startRef.current, exactRef.current)
-            }
-            if (blockedRef.current) {
-              if (blockedAtRef.current === 0) blockedAtRef.current = now
-            } else if (blockedAtRef.current !== 0) {
-              blockedMsRef.current += now - blockedAtRef.current
-              blockedAtRef.current = 0
-            }
-            const waited = blockedMsRef.current
-              + (blockedAtRef.current === 0 ? 0 : now - blockedAtRef.current)
-            const elapsed = Math.max(0, now - startRef.current - waited)
-            const eta = etaRef.current
-            const list = todosRef.current
-            const raw = todoProgress(list)
-            const stale = raw !== null && raw.done === raw.total && printTodos(list) === startPrintRef.current
-            const state = stale ? null : raw
-            const timePercent = estimate(elapsed, eta)
-            const percent = Math.max(highRef.current, blend(timePercent, state))
-            highRef.current = percent
-            const trackedTurn = runningSince.get(String(sessionId))
-            if (trackedTurn !== undefined) trackedTurn.high = percent
-            const phase = state === null && elapsed > eta * STALL_FACTOR
-              ? 'stalled'
-              : percent >= RUNNING_CAP ? 'finishing' : 'running'
-            const done = state === null ? null : state.done
-            const total = state === null ? null : state.total
-            setView((previous) => (
-              previous.percent === percent
-              && previous.phase === phase
-              && previous.done === done
-              && previous.total === total
-              && previous.session === sessionId
-                ? previous
-                : { percent, phase, done, total, session: sessionId }
-            ))
-          }
-          const startTick = () => {
-            if (timer === 0 && typeof window !== 'undefined' && typeof window.setInterval === 'function') {
-              timer = window.setInterval(step, TICK_MS)
-            }
-          }
-          const stopTick = () => {
-            if (timer !== 0) {
-              if (typeof window !== 'undefined' && typeof window.clearInterval === 'function') {
-                window.clearInterval(timer)
-              }
-              timer = 0
-            }
-          }
-          // A hidden tab has no observer: stop the clock's repaints, then catch
-          // up in one step when the page comes back.
-          const onVisibility = () => {
-            if (typeof document !== 'undefined' && document.hidden) {
-              stopTick()
-              if (startRef.current !== 0) saveTurn(sessionId, startRef.current, exactRef.current)
-            } else {
-              step()
-              startTick()
-            }
-          }
-          // A reload fires `pagehide`, not `unmount`: refresh the park here so
-          // the next page load still sees a fresh record.
-          const onPageHide = () => {
-            if (startRef.current !== 0) saveTurn(sessionId, startRef.current, exactRef.current)
-          }
-
-          // A background tab gets one snapshot, not a 1Hz wake-up.
-          step()
-          if (typeof document === 'undefined' || !document.hidden) startTick()
-          if (typeof document !== 'undefined') {
-            document.addEventListener('visibilitychange', onVisibility)
-          }
-          if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-            window.addEventListener('pagehide', onPageHide)
-          }
-          return () => {
-            stopTick()
-            if (typeof document !== 'undefined') {
-              document.removeEventListener('visibilitychange', onVisibility)
-            }
-            if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-              window.removeEventListener('pagehide', onPageHide)
-            }
-            // Switching Sessions unmounts this row: park the turn so coming back
-            // resumes the clock instead of starting over.
-            if (startRef.current !== 0) saveTurn(sessionId, startRef.current, exactRef.current)
+      // Repaint only while a timed turn is running, visible and not waiting on
+      // the user. Hidden tabs keep no interval; coming back catches up once.
+      const needsTick = running && sessionId !== undefined && live
+        && !subagent && rec.observedStart === true && rec.clockFault !== true && !blocked
+      useEffect(() => {
+        if (!needsTick) return undefined
+        const win = typeof window !== 'undefined' ? window : undefined
+        if (win === undefined || typeof win.setInterval !== 'function') return undefined
+        const doc = typeof document !== 'undefined' ? document : undefined
+        let timer = null
+        const start = () => {
+          if (timer === null) timer = win.setInterval(() => setTick((value) => value + 1), TICK_MS)
+        }
+        const stop = () => {
+          if (timer !== null) {
+            if (typeof win.clearInterval === 'function') win.clearInterval(timer)
+            timer = null
           }
         }
+        const onVisibility = () => {
+          if (doc !== undefined && doc.hidden === true) {
+            stop()
+          } else {
+            setTick((value) => value + 1)
+            start()
+          }
+        }
+        if (doc === undefined || doc.hidden !== true) start()
+        if (doc !== undefined && typeof doc.addEventListener === 'function') {
+          doc.addEventListener('visibilitychange', onVisibility)
+        }
+        return () => {
+          stop()
+          if (doc !== undefined && typeof doc.removeEventListener === 'function') {
+            doc.removeEventListener('visibilitychange', onVisibility)
+          }
+        }
+      }, [needsTick, sessionId])
 
-        // Turn ended: learn its duration, flash the outcome, get out of the way.
-        const startedAt = startRef.current
-        if (startedAt === 0) {
-          // A flash belongs to the Session that produced it. Without this a
-          // Session switch during the hold would leave "完成" on screen.
-          setView((previous) => (
-            previous.phase === 'done' || previous.phase === 'failed'
-              ? { percent: 0, phase: 'idle', done: null, total: null, session: undefined }
+      useEffect(() => {
+        if (flash === null) return undefined
+        const phase = flash.sessionId === sessionId && terminalKind !== 'pending'
+          ? terminalKind
+          : flash.phase
+        const delay = phase === 'failed' ? FAIL_HOLD_MS : phase === 'done' ? HOLD_MS : STOP_HOLD_MS
+        const id = setTimer(() => {
+          setFlash((previous) => (
+            previous !== null
+            && previous.sessionId === flash.sessionId
+            && previous.turnKey === flash.turnKey
+              ? null
               : previous
           ))
-          return undefined
-        }
-        startRef.current = 0
-        if (sessionId !== undefined) clearTurn(sessionId)
-        // `learnTurn` dedupes, so the tracker may also fold this same turn.
-        // A turn that ended with an agent error taught us nothing about how
-        // long a successful turn takes, so it must not move the average.
-        if (exactRef.current && !failed) learnTurn(sessionId, startedAt)
-        highRef.current = 0
-        if (failed) {
-          // Never report 100% for a turn that ended in an error: the number
-          // says "this is as far as it got" and the red state asks to look.
-          setView((previous) => ({
-            percent: Math.min(RUNNING_CAP, previous.session === sessionId ? Math.max(1, previous.percent) : 1),
-            phase: 'failed',
-            done: null,
-            total: null,
-            session: sessionId,
-          }))
-          const failedHold = setTimeout(
-            () => setView({ percent: 0, phase: 'idle', done: null, total: null, session: undefined }),
-            FAIL_HOLD_MS,
-          )
-          return () => clearTimeout(failedHold)
-        }
-        setView({ percent: 100, phase: 'done', done: null, total: null, session: sessionId })
-        const hold = setTimeout(() => setView({ percent: 0, phase: 'idle', done: null, total: null, session: undefined }), HOLD_MS)
-        return () => clearTimeout(hold)
-      }, [running, sessionId])
+        }, delay)
+        return () => clearTimer(id)
+      }, [flash, sessionId, terminalKind])
 
       const tFn = typeof t === 'function' ? t : fallbackT
 
-      if (!running && view.phase === 'done' && view.session === sessionId) {
+      if (sessionId === undefined || subagent) return null
+      // DeepSeek Harness 0.3.0-rc.2 sets `awaitingFirstTurn` on the accepted
+      // first prompt (running is still false) until `turn/start` arrives.
+      if (waiting) {
+        return bar({
+          percent: null,
+          label: tFn('progress.preparing'),
+          title: tFn('progress.title'),
+          state: 'preparing',
+          ariaLabel: tFn('progress.aria'),
+        })
+      }
+      if (!running) {
+        const activeFlash = flash !== null && flash.sessionId === sessionId ? flash : null
+        if (activeFlash === null || terminalKind === 'pending') return null
+        if (terminalKind === 'failed') {
+          return bar({
+            percent: null,
+            label: tFn('progress.failed'),
+            title: tFn('progress.failed'),
+            state: 'failed',
+            ariaLabel: tFn('progress.aria'),
+            live: true,
+          })
+        }
+        if (terminalKind === 'cancelled') {
+          return bar({
+            percent: null,
+            label: tFn('progress.cancelled'),
+            title: tFn('progress.cancelled'),
+            state: 'cancelled',
+            ariaLabel: tFn('progress.aria'),
+            live: true,
+          })
+        }
+        if (terminalKind === 'blocked') {
+          return bar({
+            percent: null,
+            label: tFn('progress.blockedEnded'),
+            title: tFn('progress.blockedEnded'),
+            state: 'stopped',
+            ariaLabel: tFn('progress.aria'),
+            live: true,
+          })
+        }
+        if (terminalKind === 'ended') {
+          return bar({
+            percent: null,
+            label: tFn('progress.ended'),
+            title: tFn('progress.ended'),
+            state: 'ended',
+            ariaLabel: tFn('progress.aria'),
+            live: true,
+          })
+        }
         return bar({
           percent: 100,
           label: tFn('progress.done'),
-          title: tFn('progress.done'),
+          title: rec !== null && Number.isFinite(rec.lastActiveMs)
+            ? `${tFn('progress.done')} · ${tFn('progress.actual', { time: clock(rec.lastActiveMs) })}`
+            : tFn('progress.done'),
           state: 'done',
           ariaLabel: tFn('progress.aria'),
           live: true,
         })
       }
-      if (!running && view.phase === 'failed' && view.session === sessionId) {
-        return bar({
-          percent: Math.min(RUNNING_CAP, Math.max(1, view.percent)),
-          label: tFn('progress.failed'),
-          title: tFn('progress.failed'),
-          state: 'failed',
-          ariaLabel: tFn('progress.aria'),
-          live: true,
-        })
+      const prediction = predictDuration(sessionId)
+      const hasPrediction = prediction !== null && prediction.available === true
+      const activeMs = elapsed
+      const todoState = live ? trustedTodos(rec, todos) : null
+      const todoPercent = todoState === null ? null : todoState.percent
+      const todoMetaParts = []
+      if (todoState !== null) {
+        todoMetaParts.push(tFn('progress.count', { done: todoState.done, total: todoState.total }))
+        if (todoState.active > 0) todoMetaParts.push(tFn('progress.active', { count: todoState.active }))
       }
-      if (!running) return null
+      const todoMeta = todoMetaParts.join(' · ')
+      const rangeText = hasPrediction
+        ? tFn('progress.range', { low: clock(prediction.low), high: clock(prediction.high) })
+        : ''
+      const sourceText = hasPrediction
+        ? (prediction.source === 'session'
+          ? tFn('progress.samplesSession', { count: prediction.count })
+          : tFn('progress.samplesGlobal', { count: prediction.count }))
+        : tFn('progress.samplesProgress', {
+          count: prediction === null ? 0 : prediction.sampleCount,
+          needed: prediction === null ? MIN_SAMPLES : prediction.needed,
+        })
+      const sampleDetail = prediction === null
+        ? sourceText
+        : `${tFn('progress.samplesSession', { count: prediction.sessionCount })} · ${tFn('progress.samplesGlobal', { count: prediction.globalCount })}`
+
       if (blocked) {
-        const reason = typeof pending.displayReason === 'string' && pending.displayReason !== ''
-          ? pending.displayReason
-          : (typeof pending.reason === 'string' ? pending.reason : '')
+        const reason = resolveReason(pending, tFn, localeService)
+        let label = tFn('progress.blocked')
+        const metaParts = []
+        if (reason !== '') metaParts.push(reason)
+        let overrunTotalText = null
+        if (hasPrediction) {
+          if (activeMs !== null) {
+            if (activeMs > prediction.center) {
+              label = tFn('progress.blockedOverrun')
+              const tail = overrunRemaining(prediction)
+              overrunTotalText = tFn('progress.overrunTotal', {
+                low: clock(activeMs + tail.low),
+                high: clock(activeMs + tail.high),
+              })
+              metaParts.push(overrunTotalText)
+            } else {
+              label = tFn('progress.blockedTime', {
+                total: clock(prediction.center),
+                remaining: clock(Math.max(0, prediction.center - activeMs)),
+              })
+            }
+          } else {
+            label = tFn('progress.blockedUnknown', { total: clock(prediction.center) })
+          }
+        }
+        const titleParts = [tFn('progress.title'), label]
+        if (reason !== '') titleParts.push(reason)
+        if (hasPrediction) {
+          titleParts.push(rangeText, sourceText, sampleDetail)
+          if (overrunTotalText !== null) titleParts.push(overrunTotalText)
+        } else {
+          titleParts.push(sampleDetail)
+        }
         return bar({
-          percent: Math.min(RUNNING_CAP, Math.max(1, view.session === sessionId ? view.percent : 1)),
-          label: tFn('progress.blocked'),
-          meta: reason,
-          title: reason === '' ? tFn('progress.blocked') : `${tFn('progress.blocked')} · ${reason}`,
+          percent: null,
+          label,
+          meta: metaParts.join(' · '),
+          title: titleParts.join(' · '),
           state: 'blocked',
           ariaLabel: tFn('progress.aria'),
           live: true,
         })
       }
-      // The first frame of a turn, and the first frame after a Session switch,
-      // have no number yet. Show the honest indeterminate state instead of a
-      // stale percentage from the previous turn.
-      if (waiting || view.phase === 'idle' || view.session !== sessionId) {
+      if (!live) {
         return bar({
           percent: null,
           label: tFn('progress.preparing'),
           title: tFn('progress.title'),
-          state: 'waiting',
+          state: 'preparing',
           ariaLabel: tFn('progress.aria'),
         })
       }
 
-      const elapsed = startRef.current === 0 ? 0 : Date.now() - startRef.current
-      const eta = etaRef.current
-      const approx = tFn('progress.approx', { percent: view.percent })
-      // Percentage first, supporting detail second: when the row is narrow the
-      // meta may be ellipsized, but the number is what the reader came for.
-      const parts = []
-      if (view.total !== null) {
-        parts.push(tFn('progress.count', { done: view.done, total: view.total }))
+      if (!hasPrediction) {
+        const label = tFn('progress.learning')
+        const metaParts = [sourceText]
+        if (todoMeta !== '') metaParts.push(todoMeta)
+        const titleParts = [tFn('progress.title'), label, sampleDetail]
+        if (todoMeta !== '') titleParts.push(todoMeta)
+        return bar({
+          percent: todoPercent,
+          label,
+          meta: metaParts.join(' · '),
+          title: titleParts.join(' · '),
+          state: 'learning',
+          ariaLabel: tFn('progress.aria'),
+        })
       }
-      if (view.phase === 'stalled') parts.push(tFn('progress.stalled'))
-      else if (view.phase === 'finishing') parts.push(tFn('progress.finishing'))
-      const meta = parts.join(' · ')
-      // With a todo list the number comes from the list, so an ETA next to it
-      // would describe a different estimate: show the count instead.
-      const title = view.total === null
-        ? `${tFn('progress.title')} · ${clock(elapsed)} / ${tFn('progress.eta')} ${clock(eta)}`
-        : `${tFn('progress.title')} · ${clock(elapsed)} · ${tFn('progress.count', { done: view.done, total: view.total })}`
 
-      return bar({ percent: view.percent, label: approx, meta, title, state: view.phase, ariaLabel: tFn('progress.aria') })
+      const overrun = activeMs !== null && activeMs > prediction.center
+      const metaParts = []
+      const titleParts = [tFn('progress.title')]
+      let label
+      let state
+      if (overrun) {
+        const tail = overrunRemaining(prediction)
+        label = tFn('progress.overrun', { low: clock(tail.low), high: clock(tail.high) })
+        state = 'overrun'
+        const updatedTotal = tFn('progress.overrunTotal', {
+          low: clock(activeMs + tail.low),
+          high: clock(activeMs + tail.high),
+        })
+        metaParts.push(updatedTotal, sourceText)
+        if (todoMeta !== '') metaParts.push(todoMeta)
+        titleParts.push(label, rangeText, updatedTotal, sourceText, sampleDetail)
+      } else {
+        state = 'predicting'
+        if (activeMs === null) {
+          label = tFn('progress.timeUnknown', { total: clock(prediction.center) })
+        } else {
+          label = tFn('progress.time', {
+            total: clock(prediction.center),
+            remaining: clock(Math.max(0, prediction.center - activeMs)),
+          })
+        }
+        metaParts.push(rangeText, sourceText)
+        if (todoMeta !== '') metaParts.push(todoMeta)
+        titleParts.push(label, rangeText, sourceText, sampleDetail)
+      }
+      if (todoMeta !== '') titleParts.push(todoMeta)
+      return bar({
+        percent: todoPercent,
+        label,
+        meta: metaParts.join(' · '),
+        title: titleParts.join(' · '),
+        state,
+        ariaLabel: tFn('progress.aria'),
+      })
     }
 
     /** No Session binding in this host: never running. */
@@ -973,10 +1717,10 @@ window.__ModuleLoader__.load({
     var(--dsh-composer-dock-inset, 8px)
   );
   margin: 0 auto;
-  /* rc.5's built-in Todo card owns "card cap minus four insets"; the row shares
+  /* The built-in Todo card owns "card cap minus four insets"; the row shares
      that column so both rows have one left edge. */
-  /* The dock sits in the composer seat's fixed 36px fade band, so the row owns
-     an opaque surface like the dock cards beside it: a transparent row lets
+  /* The dock sits in the composer seat's fixed fade band, so the row owns an
+     opaque surface like the dock cards beside it: a transparent row lets
      transcript text show through the track and the label. */
   padding: 5px 12px;
   border-radius: var(--dsw-radius-lg);
@@ -1012,9 +1756,12 @@ window.__ModuleLoader__.load({
 }
 .dsh-rp.is-done .dsh-rp-fill { background: var(--dsw-alias-state-success-primary); }
 .dsh-rp.is-failed .dsh-rp-fill { background: var(--dsw-alias-state-error-primary); }
-.dsh-rp.is-stalled .dsh-rp-fill { background: var(--dsw-alias-state-warn-primary); }
 .dsh-rp.is-blocked .dsh-rp-fill { background: var(--dsw-alias-state-warn-primary); }
-.dsh-rp.is-waiting .dsh-rp-fill {
+.dsh-rp.is-overrun .dsh-rp-fill { background: var(--dsw-alias-state-warn-primary); }
+.dsh-rp.is-cancelled .dsh-rp-fill,
+.dsh-rp.is-stopped .dsh-rp-fill,
+.dsh-rp.is-ended .dsh-rp-fill { background: var(--dsw-alias-label-tertiary); }
+.dsh-rp.is-indeterminate .dsh-rp-fill {
   width: 45%;
   transform: none;
   animation: dsh-rp-sweep 1.6s ease-in-out infinite;
@@ -1065,14 +1812,18 @@ window.__ModuleLoader__.load({
   .dsh-rp-fill,
   .dsh-rp.is-done .dsh-rp-fill,
   .dsh-rp.is-failed .dsh-rp-fill,
-  .dsh-rp.is-stalled .dsh-rp-fill,
-  .dsh-rp.is-blocked .dsh-rp-fill { background: Highlight; }
+  .dsh-rp.is-blocked .dsh-rp-fill,
+  .dsh-rp.is-overrun .dsh-rp-fill,
+  .dsh-rp.is-cancelled .dsh-rp-fill,
+  .dsh-rp.is-stopped .dsh-rp-fill,
+  .dsh-rp.is-ended .dsh-rp-fill,
+  .dsh-rp.is-indeterminate .dsh-rp-fill { background: Highlight; }
   .dsh-rp-pct, .dsh-rp-meta { color: CanvasText; }
 }
 @media (prefers-reduced-motion: reduce) {
   .dsh-rp { animation: none; }
   .dsh-rp-fill { transition: none; }
-  .dsh-rp.is-waiting .dsh-rp-fill {
+  .dsh-rp.is-indeterminate .dsh-rp-fill {
     width: 60%;
     transform: none;
     animation: none;
@@ -1080,17 +1831,38 @@ window.__ModuleLoader__.load({
   }
 }
 [dir="rtl"] .dsh-rp-fill { transform-origin: right center; }
-[dir="rtl"] .dsh-rp.is-waiting .dsh-rp-fill { animation-name: dsh-rp-sweep-rtl; }
+[dir="rtl"] .dsh-rp.is-indeterminate .dsh-rp-fill { animation-name: dsh-rp-sweep-rtl; }
 @keyframes dsh-rp-sweep-rtl {
   0% { transform: translateX(110%); }
   100% { transform: translateX(-240%); }
 }
 `
 
-    const inject = ['slots', 'locale', 'sessions']
+    const inject = ['slots', 'locale', 'sessions', 'uiSession']
+
+    /** Read the keys of a `Map`-like pending-interaction snapshot. */
+    function snapshotKeys(snapshot) {
+      const keys = []
+      if (snapshot === null || snapshot === undefined) return keys
+      try {
+        if (typeof snapshot.keys === 'function') {
+          for (const key of snapshot.keys()) keys.push(key)
+          return keys
+        }
+        if (typeof snapshot.forEach === 'function') {
+          snapshot.forEach((_value, key) => { keys.push(key) })
+          return keys
+        }
+        if (typeof snapshot === 'object') return Object.keys(snapshot)
+      } catch {
+        // Ignore a hostile snapshot.
+      }
+      return keys
+    }
 
     /**
-     * Register the stylesheet, the dictionaries and the dock entry.
+     * Register the stylesheet, the dictionaries, the global observers and the
+     * dock entry.
      *
      * @param ctx - Client root context.
      */
@@ -1109,18 +1881,28 @@ window.__ModuleLoader__.load({
         }
       }, 'task-progress: stylesheet')
 
-      ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'task-progress: dictionaries')
+      ctx.effect(() => {
+        localeService = ctx.locale
+        const off = ctx.locale.register(NS, { zh, en })
+        return () => {
+          if (typeof off === 'function') off()
+          if (localeService === ctx.locale) localeService = undefined
+        }
+      }, 'task-progress: dictionaries')
 
-      // Watch every Session from the plugin, not from the row: the dock entry
+      // Watch every Session from the plugin, not just the row: the dock entry
       // only exists while a Conversation is on screen, but a background turn
-      // can start and finish while the user is elsewhere. Without this the
-      // tracker would miss a turn boundary and inherit the previous start.
+      // can start while the user is elsewhere. The row feeds the same
+      // idempotent tracker, so nothing is observed or timed twice.
       ctx.effect(() => {
         const list = ctx.sessions?.list
-        if (list === undefined || typeof list.getSnapshot !== 'function') return () => {}
+        if (list === undefined || typeof list.getSnapshot !== 'function') {
+          return () => { resetTracker() }
+        }
         const observe = () => {
           try {
-            observeSessions(list.getSnapshot()?.byId)
+            const snapshot = list.getSnapshot()
+            observeSessions(snapshot?.byId, snapshot?.projectionsBySession)
           } catch {
             // A host contract drift must never take the whole UI down.
           }
@@ -1129,9 +1911,29 @@ window.__ModuleLoader__.load({
         const off = typeof list.subscribe === 'function' ? list.subscribe(observe) : undefined
         return () => {
           if (typeof off === 'function') off()
-          stopHeartbeat()
+          resetTracker()
         }
       }, 'task-progress: session tracking')
+
+      // Global pending interactions keep the waiting clock accurate even while
+      // the row for that Session is unmounted (Session switch / background).
+      ctx.effect(() => {
+        const pending = ctx.uiSession?.pendingInteractions
+        if (pending === undefined || typeof pending.getSnapshot !== 'function') return () => {}
+        const sync = () => {
+          try {
+            replaceGlobalPending(snapshotKeys(pending.getSnapshot()))
+          } catch {
+            // Ignore a host contract drift.
+          }
+        }
+        sync()
+        const off = typeof pending.subscribe === 'function' ? pending.subscribe(sync) : undefined
+        return () => {
+          if (typeof off === 'function') off()
+          replaceGlobalPending([])
+        }
+      }, 'task-progress: pending interactions')
 
       ctx.slots.inject(SLOT, () => ctx.slots.register(
         { name: SLOT, id: 'request-progress', order: ORDER, locale: NS },
@@ -1140,32 +1942,63 @@ window.__ModuleLoader__.load({
     }
 
     // The loader only reads `inject` and `apply`; the extras exist so the
-    // contract test can pin the estimation math without a browser.
+    // contract tests can pin the pure progress semantics without a browser.
     return {
       inject,
       apply,
       __test: {
-        estimate,
-        learn,
-        etaOf,
-        todoProgress,
-        blend,
-        clock,
-        readTurn,
-        readTurnRecord,
-        saveTurn,
-        clearTurn,
-        observeSessions,
-        startOf,
-        learnTurn,
-        noteBlockedTurn,
-        printTodos,
-        fallbackT,
-        stopHeartbeat,
-        runningSince,
-        blockedTurns,
-        etas,
         VERSION,
+        SLOT,
+        ORDER,
+        HOLD_MS,
+        FAIL_HOLD_MS,
+        STOP_HOLD_MS,
+        TICK_MS,
+        MIN_SAMPLES,
+        SESSION_SAMPLE_LIMIT,
+        GLOBAL_SAMPLE_LIMIT,
+        SESSION_HISTORY_LIMIT,
+        MIN_SAMPLE_MS,
+        MAX_SAMPLE_MS,
+        HISTORY_KEY,
+        LEGACY_HISTORY_KEY,
+        PROJECTION_KEY,
+        summarizeTodos,
+        fingerprintTodos,
+        clock,
+        fallbackT,
+        pickLocalized,
+        displayText,
+        resolveReason,
+        trustedTodos,
+        turnFailed,
+        quantileSorted,
+        estimateSamples,
+        predictFromSamples,
+        predictDuration,
+        overrunRemaining,
+        normalizeOutcome,
+        outcomeTerminalKind,
+        interpretOutcome,
+        terminalPhaseFor,
+        t80Factor,
+        history: {
+          load: loadHistory,
+          snapshot: inspectHistory,
+          add: addSample,
+          reset: resetHistoryCache,
+        },
+        tracker: {
+          observeRunning,
+          observeSessions,
+          setRowPending,
+          replaceGlobalPending,
+          elapsed: elapsedOf,
+          peek,
+          turnKeyOf,
+          stats,
+          reset: resetTracker,
+        },
       },
     }
   },

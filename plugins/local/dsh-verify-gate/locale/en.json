@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Verification gate",
+    "description": "Before a turn that changed workspace files ends (workspace snapshots plus file/shell tool events), runs verification checks from the plugin config, .dsh-verify.json, or auto-detection. Checks can be limited to changed files with files globs, and a check the assistant just ran successfully is skipped. A failure steers the model with diagnostics so it fixes the code before finishing, up to the attempt limit; each retry costs another model step. Missing tools or sandbox-blocked checks are skipped. A status row below the composer shows the current turn's latest result (expandable details); /verify runs checks and /verify status returns the last result.",
+    "detail": "docs/DETAIL.en.md"
+  }
+}

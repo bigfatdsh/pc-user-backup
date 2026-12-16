@@ -327,6 +327,7 @@ export function retainText(text, budget, options = {}) {
  * @returns `{ text, changed, steps, before, after }`。
  */
 export function compactText(text, options) {
+  if (typeof text !== 'string' || text.length === 0) return typeof text === 'string' ? text : '';
   const budget = Math.max(0, options.budget ?? 1400);
   const before = text.length;
   const unchanged = { text, changed: false, steps: [], before, after: before };

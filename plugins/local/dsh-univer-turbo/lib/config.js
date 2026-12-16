@@ -16,6 +16,19 @@ export const DEFAULTS = Object.freeze({
   collapseTools: true,
   /** 门面工具名。 */
   facadeName: 'univer',
+  /**
+   * 门面是否跟着 `dsh-univer-office` 的 activationGate 一起门控。
+   *
+   * 打开时：`univer`/`office*` 技能被加载之前，门面**不声明**（不占任何 token），
+   * 加载之后才出现在工具表里。这既和上游插件「技能披露工具」的约定一致，也省掉了
+   * 非办公会话每个请求都要付的 ~450 token。
+   *
+   * 关掉时：门面从第一个请求起就常驻（旧行为）。
+   *
+   * 例外：如果用户在 univer-office 里关掉了 `skills`，门控不会生效——本插件会从
+   * 上一次请求的工具表里发现原始 univer 工具并自动激活，不会把能力藏没。
+   */
+  gateFacade: true,
   /** 结果压缩总开关。 */
   compactResults: true,
   /** 单个纯文本结果的内联预算（字符）。 */

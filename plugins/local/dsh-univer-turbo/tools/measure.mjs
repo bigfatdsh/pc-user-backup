@@ -60,11 +60,7 @@ function extractTools(source) {
     const paramsAt = source.indexOf('parameters: {', at);
     let parameters = {};
     if (paramsAt > 0 && paramsAt < at + 3000) {
-      // 0.7.x 起 office 把枚举写成了打包后的外部变量（`[...xt]`），直接求值会 ReferenceError；
-      // 把外部展开替换成字面量再求值——只影响几十个字符的枚举长度，口径仍可复算。
-      const block = blockAt(source, paramsAt + 'parameters: '.length)
-        .replace(/\.\.\.\s*[A-Za-z_$][\w$]*/g, '"…"');
-      parameters = new Function(`return (${block})`)();
+      parameters = new Function(`return (${blockAt(source, paramsAt + 'parameters: '.length)})`)();
     }
     out.push({ name, description: description ? JSON.parse(`"${description[1]}"`) : '', parameters });
   }

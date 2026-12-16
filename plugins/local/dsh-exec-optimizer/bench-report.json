@@ -1,0 +1,732 @@
+{
+  "meta": {
+    "package": "dsh-exec-optimizer",
+    "version": "2.2.0",
+    "generatedAt": "2026-12-15T13:49:12.976Z",
+    "node": "v24.22.3",
+    "corpus": "本插件自身的 package.json / lib 源文件 + 真实形状的合成 JSON/文本（不读用户日志、不访问网络）",
+    "note": "measured = 实测（跑本仓库发布的纯函数/插件）；computed = 带假设的推算（见 assumptions）；assumed = 2.0.0 历史基线值（无法在本仓库重跑）；token 口径同 dsh-token-meter"
+  },
+  "assumptions": {
+    "charsPerToken": 4,
+    "blockOverhead": 4,
+    "contextCharsPerRequest": 120000,
+    "parallelScenario": {
+      "requests": 1000,
+      "merges": 10
+    },
+    "retryRemainingRequests": [
+      1,
+      4,
+      10,
+      20
+    ],
+    "retryMinArgsChars": 2048,
+    "retryMaxArgsChars": 4096,
+    "retryAdoptionAssumption": "基准净收益假设模型 100% 采用重放；若采用率为 p，期望净 = p×省下参数重生成 − schema − 提示×R；采用率/提示缓存影响未离线量化",
+    "baseline200Source": "2.0.0 历史值来自删前版本记录（备份 bench-report/README），当前仓库没有 1.x/2.0 旧实现，无法在本仓库重跑",
+    "baseline200": {
+      "retrySectionChars": 449,
+      "retrySchemaChars": 585,
+      "retryHintChars": 103
+    }
+  },
+  "rows": [
+    {
+      "feature": "JSON 压缩",
+      "metric": "工具结果语料（16 条，8 条被压缩）",
+      "before": 108667,
+      "after": 93962,
+      "saved": 14705,
+      "savedPct": 13.5,
+      "unit": "chars",
+      "kind": "measured",
+      "note": "估算 token 27237 → 23561（省 3676）"
+    },
+    {
+      "feature": "JSON 压缩",
+      "metric": "估算 token（宿主口径，每块 +4）",
+      "before": 27237,
+      "after": 23561,
+      "saved": 3676,
+      "savedPct": 13.5,
+      "unit": "token",
+      "kind": "measured",
+      "note": "CHARS_PER_TOKEN=4，与 dsh-token-meter 一致"
+    },
+    {
+      "feature": "JSON 压缩",
+      "metric": "整块 JSON 子集（10 条，含已压缩/过短/已 minified）",
+      "before": 54866,
+      "after": 40161,
+      "saved": 14705,
+      "savedPct": 26.8,
+      "unit": "chars",
+      "kind": "measured",
+      "note": "过短（<256）或已 minified 的结果原样保留；非整块文本 0 改动"
+    },
+    {
+      "feature": "JSON 压缩",
+      "metric": "安全边界：非整块文本 / 代码 / 嵌入 JSON 片段",
+      "before": 53801,
+      "after": 53801,
+      "saved": 0,
+      "savedPct": 0,
+      "unit": "chars",
+      "kind": "measured",
+      "note": "逐条校验原样返回；不扩展到嵌入片段（read 返回的是文件原文，改片段会篡改内容）"
+    },
+    {
+      "feature": "并行纠偏",
+      "metric": "命中模拟（2 会话各 3 步单发 + 1 个 2 调用批量步骤）",
+      "before": 0,
+      "after": 2,
+      "saved": -2,
+      "savedPct": 0,
+      "unit": "次",
+      "kind": "measured",
+      "note": "命中 2 次；每会话最多 1 次；批量步骤不误伤"
+    },
+    {
+      "feature": "并行纪律",
+      "metric": "常驻提示词/轮",
+      "before": 0,
+      "after": 577,
+      "saved": -577,
+      "savedPct": 0,
+      "unit": "chars",
+      "kind": "measured",
+      "note": "≈ 145 token/轮；开关关闭时为 0"
+    },
+    {
+      "feature": "并行纠偏",
+      "metric": "提醒成本/次命中",
+      "before": 0,
+      "after": 305,
+      "saved": -305,
+      "savedPct": 0,
+      "unit": "chars",
+      "kind": "measured",
+      "note": "≈ 77 token/次；提醒作为 user 消息进入历史，后续请求会继续重发，此处只计首次插入成本（留存成本未含在下方净收益）"
+    },
+    {
+      "feature": "并行工具调用",
+      "metric": "净收益（1000 请求、10 次合并，不含纠偏提醒留存）",
+      "before": 300000,
+      "after": 145000,
+      "saved": 155000,
+      "savedPct": 51.7,
+      "unit": "token",
+      "kind": "computed",
+      "note": "假设上下文 120000 字符/轮（≈30000 token），一次合并省 N-1 次重发；保本合并数 ≈ 5 次/1000 请求；不含纠偏提醒留存（每条≈77 token×后续请求数）"
+    },
+    {
+      "feature": "常驻成本",
+      "metric": "失败重放提示词段/轮（2.0.0 历史 → 当前）",
+      "before": 449,
+      "after": 0,
+      "saved": 449,
+      "savedPct": 100,
+      "unit": "chars",
+      "kind": "assumed",
+      "note": "before 为 2.0.0 历史值（无法在本仓库重跑），≈113 token/轮；after 为当前实测 0"
+    },
+    {
+      "feature": "常驻成本",
+      "metric": "retry_tool schema/轮（失败前；2.0.0 历史 → 当前懒注册）",
+      "before": 585,
+      "after": 0,
+      "saved": 585,
+      "savedPct": 100,
+      "unit": "chars",
+      "kind": "assumed",
+      "note": "before 为 2.0.0 历史值（≈147 token/轮，无法重跑）；after 当前失败前 0，失败后默认 addition-only 路由约 1 步（≈135 token），in-history 路由声明可能因历史引用保留"
+    },
+    {
+      "feature": "常驻成本",
+      "metric": "2.0.0 历史 → 当前无失败时总常驻成本（并行段 + 重放段 + schema）",
+      "before": 405,
+      "after": 145,
+      "saved": 260,
+      "savedPct": 64.2,
+      "unit": "token",
+      "kind": "computed",
+      "note": "before 含 2.0.0 历史值（无法在本仓库重跑）；重放部分约省 260 token/轮；失败提示从 103 字符压到约 73 字符"
+    },
+    {
+      "feature": "常驻成本",
+      "metric": "失败提示长度（2.0.0 历史 → 当前）",
+      "before": 103,
+      "after": 90,
+      "saved": 13,
+      "savedPct": 12.6,
+      "unit": "chars",
+      "kind": "assumed",
+      "note": "before 为 2.0.0 历史值（无法重跑，≈26 token）；after 当前实测≈23 token；提示会随历史被后续请求重发，且只在下一步有效"
+    },
+    {
+      "feature": "失败重放",
+      "metric": "失败 fixture edit：全量重发 vs 补丁（参数字符）",
+      "before": 2346,
+      "after": 37,
+      "saved": 2309,
+      "savedPct": 98.4,
+      "unit": "chars",
+      "kind": "measured",
+      "note": "二次调用参数省 2309 字符（≈ 577 token）；提示 90 字符"
+    },
+    {
+      "feature": "失败重放",
+      "metric": "失败 fixture edit：净收益（R=4 个后续请求）",
+      "before": 577,
+      "after": 227,
+      "saved": 350,
+      "savedPct": 60.7,
+      "unit": "token",
+      "kind": "computed",
+      "note": "净 = 省下的参数重生成 577 − schema 135（1 步） − 提示 23×4；保本 R≈19；采用率保本≈39.3%（假设采用后才有省量）"
+    },
+    {
+      "feature": "失败重放",
+      "metric": "失败 fixture edit：净收益（R=10 个后续请求）",
+      "before": 577,
+      "after": 365,
+      "saved": 212,
+      "savedPct": 36.7,
+      "unit": "token",
+      "kind": "computed",
+      "note": "净 = 省下的参数重生成 577 − schema 135（1 步） − 提示 23×10；保本 R≈19；采用率保本≈63.3%（假设采用后才有省量）"
+    },
+    {
+      "feature": "失败重放",
+      "metric": "失败 fixture write：全量重发 vs 补丁（参数字符）",
+      "before": 3305,
+      "after": 63,
+      "saved": 3242,
+      "savedPct": 98.1,
+      "unit": "chars",
+      "kind": "measured",
+      "note": "二次调用参数省 3242 字符（≈ 811 token）；提示 73 字符"
+    },
+    {
+      "feature": "失败重放",
+      "metric": "失败 fixture write：净收益（R=4 个后续请求）",
+      "before": 811,
+      "after": 211,
+      "saved": 600,
+      "savedPct": 74,
+      "unit": "token",
+      "kind": "computed",
+      "note": "净 = 省下的参数重生成 811 − schema 135（1 步） − 提示 19×4；保本 R≈35；采用率保本≈26%（假设采用后才有省量）"
+    },
+    {
+      "feature": "失败重放",
+      "metric": "失败 fixture write：净收益（R=10 个后续请求）",
+      "before": 811,
+      "after": 325,
+      "saved": 486,
+      "savedPct": 59.9,
+      "unit": "token",
+      "kind": "computed",
+      "note": "净 = 省下的参数重生成 811 − schema 135（1 步） − 提示 19×10；保本 R≈35；采用率保本≈40.1%（假设采用后才有省量）"
+    },
+    {
+      "feature": "失败重放",
+      "metric": "失败 fixture workflow：全量重发 vs 补丁（参数字符）",
+      "before": 2156,
+      "after": 44,
+      "saved": 2112,
+      "savedPct": 98,
+      "unit": "chars",
+      "kind": "measured",
+      "note": "二次调用参数省 2112 字符（≈ 528 token）；提示 80 字符"
+    },
+    {
+      "feature": "失败重放",
+      "metric": "失败 fixture workflow：净收益（R=4 个后续请求）",
+      "before": 528,
+      "after": 215,
+      "saved": 313,
+      "savedPct": 59.3,
+      "unit": "token",
+      "kind": "computed",
+      "note": "净 = 省下的参数重生成 528 − schema 135（1 步） − 提示 20×4；保本 R≈19；采用率保本≈40.7%（假设采用后才有省量）"
+    },
+    {
+      "feature": "失败重放",
+      "metric": "失败 fixture workflow：净收益（R=10 个后续请求）",
+      "before": 528,
+      "after": 335,
+      "saved": 193,
+      "savedPct": 36.6,
+      "unit": "token",
+      "kind": "computed",
+      "note": "净 = 省下的参数重生成 528 − schema 135（1 步） − 提示 20×10；保本 R≈19；采用率保本≈63.4%（假设采用后才有省量）"
+    },
+    {
+      "feature": "失败重放",
+      "metric": "失败 fixture bash：跳过记录（参数 347 字符）",
+      "before": 0,
+      "after": 0,
+      "saved": 0,
+      "savedPct": 0,
+      "unit": "token",
+      "kind": "measured",
+      "note": "低于 2048 字符下限：一次重放的省量抵不过 schema + 提示残留，不记录不挂提示（采用率/缓存影响未离线量化）"
+    },
+    {
+      "feature": "失败重放",
+      "metric": "失败 fixture read：跳过记录（参数 42 字符）",
+      "before": 0,
+      "after": 0,
+      "saved": 0,
+      "savedPct": 0,
+      "unit": "token",
+      "kind": "measured",
+      "note": "低于 2048 字符下限：一次重放的省量抵不过 schema + 提示残留，不记录不挂提示（采用率/缓存影响未离线量化）"
+    },
+    {
+      "feature": "失败重放",
+      "metric": "可记录 fixture 合计净收益（R=4）",
+      "before": 1916,
+      "after": 653,
+      "saved": 1263,
+      "savedPct": 65.9,
+      "unit": "token",
+      "kind": "computed",
+      "note": "3 条可记录 / 2 条跳过；阈值 2048–4096 字符；假设模型 100% 采用重放，采用率/提示缓存未离线量化"
+    },
+    {
+      "feature": "失败重放",
+      "metric": "可记录 fixture 合计净收益（R=10）",
+      "before": 1916,
+      "after": 1025,
+      "saved": 891,
+      "savedPct": 46.5,
+      "unit": "token",
+      "kind": "computed",
+      "note": "3 条可记录 / 2 条跳过；阈值 2048–4096 字符；假设模型 100% 采用重放，采用率/提示缓存未离线量化"
+    },
+    {
+      "feature": "可观测统计",
+      "metric": "模拟会话：并行纠偏命中 / 批量步骤 / 估算省下轮次",
+      "before": 0,
+      "after": 4,
+      "saved": -4,
+      "savedPct": 0,
+      "unit": "计数",
+      "kind": "measured",
+      "note": "batchNudges=1, batchSteps=1, batchCalls=3, batchRoundTripsSaved=2, toolCalls=6"
+    },
+    {
+      "feature": "可观测统计",
+      "metric": "模拟会话：重放次数 / 成功率 / 省下参数字符",
+      "before": 0,
+      "after": 2,
+      "saved": -2,
+      "savedPct": 0,
+      "unit": "次",
+      "kind": "measured",
+      "note": "retries=2, retrySuccesses=1, retryFailures=1, retrySuccessRate=50%, retryCharsSaved=4806, retryTokensSaved=1201"
+    },
+    {
+      "feature": "可观测统计",
+      "metric": "模拟会话：JSON 压缩块数 / 省下字符 / 估算 token",
+      "before": 0,
+      "after": 1,
+      "saved": -1,
+      "savedPct": 0,
+      "unit": "块",
+      "kind": "measured",
+      "note": "jsonCompactions=1, jsonCharsSaved=431, jsonTokensSaved=107; endpoint GET 暴露同一份 view()"
+    }
+  ],
+  "details": {
+    "jsonCorpus": [
+      {
+        "name": "read-json-package",
+        "tool": "read",
+        "category": "whole-json",
+        "beforeChars": 1395,
+        "afterChars": 1104,
+        "savedChars": 291,
+        "beforeTokens": 353,
+        "afterTokens": 280,
+        "savedTokens": 73,
+        "changed": true,
+        "lossless": true
+      },
+      {
+        "name": "bash-npm-outdated",
+        "tool": "bash",
+        "category": "whole-json",
+        "beforeChars": 15257,
+        "afterChars": 11185,
+        "savedChars": 4072,
+        "beforeTokens": 3819,
+        "afterTokens": 2801,
+        "savedTokens": 1018,
+        "changed": true,
+        "lossless": true
+      },
+      {
+        "name": "grep-matches-json",
+        "tool": "grep",
+        "category": "whole-json",
+        "beforeChars": 13458,
+        "afterChars": 10078,
+        "savedChars": 3380,
+        "beforeTokens": 3369,
+        "afterTokens": 2524,
+        "savedTokens": 845,
+        "changed": true,
+        "lossless": true
+      },
+      {
+        "name": "session-export-json",
+        "tool": "bash",
+        "category": "whole-json",
+        "beforeChars": 6423,
+        "afterChars": 3716,
+        "savedChars": 2707,
+        "beforeTokens": 1610,
+        "afterTokens": 933,
+        "savedTokens": 677,
+        "changed": true,
+        "lossless": true
+      },
+      {
+        "name": "tool-schema-json",
+        "tool": "read",
+        "category": "whole-json",
+        "beforeChars": 2391,
+        "afterChars": 1818,
+        "savedChars": 573,
+        "beforeTokens": 602,
+        "afterTokens": 459,
+        "savedTokens": 143,
+        "changed": true,
+        "lossless": true
+      },
+      {
+        "name": "bash-dir-list",
+        "tool": "bash",
+        "category": "whole-json",
+        "beforeChars": 13068,
+        "afterChars": 9767,
+        "savedChars": 3301,
+        "beforeTokens": 3271,
+        "afterTokens": 2446,
+        "savedTokens": 825,
+        "changed": true,
+        "lossless": true
+      },
+      {
+        "name": "read-tsconfig-json",
+        "tool": "read",
+        "category": "whole-json",
+        "beforeChars": 632,
+        "afterChars": 330,
+        "savedChars": 302,
+        "beforeTokens": 162,
+        "afterTokens": 87,
+        "savedTokens": 75,
+        "changed": true,
+        "lossless": true
+      },
+      {
+        "name": "json-escaped-strings",
+        "tool": "bash",
+        "category": "whole-json",
+        "beforeChars": 666,
+        "afterChars": 587,
+        "savedChars": 79,
+        "beforeTokens": 171,
+        "afterTokens": 151,
+        "savedTokens": 20,
+        "changed": true,
+        "lossless": true
+      },
+      {
+        "name": "json-minified",
+        "tool": "bash",
+        "category": "whole-json-minified",
+        "beforeChars": 1550,
+        "afterChars": 1550,
+        "savedChars": 0,
+        "beforeTokens": 392,
+        "afterTokens": 392,
+        "savedTokens": 0,
+        "changed": false,
+        "lossless": true
+      },
+      {
+        "name": "json-short-pretty",
+        "tool": "bash",
+        "category": "whole-json-short",
+        "beforeChars": 26,
+        "afterChars": 26,
+        "savedChars": 0,
+        "beforeTokens": 11,
+        "afterTokens": 11,
+        "savedTokens": 0,
+        "changed": false,
+        "lossless": true
+      },
+      {
+        "name": "ndjson-events",
+        "tool": "bash",
+        "category": "not-whole-json",
+        "beforeChars": 1279,
+        "afterChars": 1279,
+        "savedChars": 0,
+        "beforeTokens": 324,
+        "afterTokens": 324,
+        "savedTokens": 0,
+        "changed": false,
+        "lossless": true
+      },
+      {
+        "name": "hybrid-log-with-json",
+        "tool": "bash",
+        "category": "not-whole-json",
+        "beforeChars": 609,
+        "afterChars": 609,
+        "savedChars": 0,
+        "beforeTokens": 157,
+        "afterTokens": 157,
+        "savedTokens": 0,
+        "changed": false,
+        "lossless": true
+      },
+      {
+        "name": "read-repo-source",
+        "tool": "read",
+        "category": "text",
+        "beforeChars": 27886,
+        "afterChars": 27886,
+        "savedChars": 0,
+        "beforeTokens": 6976,
+        "afterTokens": 6976,
+        "savedTokens": 0,
+        "changed": false,
+        "lossless": true
+      },
+      {
+        "name": "grep-source-hits",
+        "tool": "grep",
+        "category": "text",
+        "beforeChars": 14236,
+        "afterChars": 14236,
+        "savedChars": 0,
+        "beforeTokens": 3563,
+        "afterTokens": 3563,
+        "savedTokens": 0,
+        "changed": false,
+        "lossless": true
+      },
+      {
+        "name": "test-runner-output",
+        "tool": "bash",
+        "category": "text",
+        "beforeChars": 6185,
+        "afterChars": 6185,
+        "savedChars": 0,
+        "beforeTokens": 1551,
+        "afterTokens": 1551,
+        "savedTokens": 0,
+        "changed": false,
+        "lossless": true
+      },
+      {
+        "name": "read-markdown",
+        "tool": "read",
+        "category": "text",
+        "beforeChars": 3606,
+        "afterChars": 3606,
+        "savedChars": 0,
+        "beforeTokens": 906,
+        "afterTokens": 906,
+        "savedTokens": 0,
+        "changed": false,
+        "lossless": true
+      }
+    ],
+    "jsonSummary": {
+      "count": 16,
+      "compressed": 8,
+      "beforeChars": 108667,
+      "afterChars": 93962,
+      "beforeTokens": 27237,
+      "afterTokens": 23561
+    },
+    "parallel": {
+      "hits": 2,
+      "batchHit": null,
+      "parallelTokens": 145,
+      "reminderTokens": 77,
+      "contextTokens": 30000,
+      "breakEvenMerges": 5
+    },
+    "retry": {
+      "schemaChars": 522,
+      "schemaTokens": 135,
+      "oldSchemaTokens": 147,
+      "oldSectionTokens": 113,
+      "cases": [
+        {
+          "name": "edit",
+          "recorded": true,
+          "fullArgsChars": 2346,
+          "retryCallChars": 37,
+          "hintChars": 90,
+          "hintTokens": 23,
+          "fullTokens": 587,
+          "retryCallTokens": 10,
+          "grossSavedTokens": 577,
+          "schemaTokens": 135,
+          "netByR": {
+            "1": 419,
+            "4": 350,
+            "10": 212,
+            "20": -18
+          },
+          "breakEvenRemaining": 19,
+          "adoptionBreakEvenByR": {
+            "4": 39.3,
+            "10": 63.3
+          },
+          "skippedReason": null
+        },
+        {
+          "name": "write",
+          "recorded": true,
+          "fullArgsChars": 3305,
+          "retryCallChars": 63,
+          "hintChars": 73,
+          "hintTokens": 19,
+          "fullTokens": 827,
+          "retryCallTokens": 16,
+          "grossSavedTokens": 811,
+          "schemaTokens": 135,
+          "netByR": {
+            "1": 657,
+            "4": 600,
+            "10": 486,
+            "20": 296
+          },
+          "breakEvenRemaining": 35,
+          "adoptionBreakEvenByR": {
+            "4": 26,
+            "10": 40.1
+          },
+          "skippedReason": null
+        },
+        {
+          "name": "workflow",
+          "recorded": true,
+          "fullArgsChars": 2156,
+          "retryCallChars": 44,
+          "hintChars": 80,
+          "hintTokens": 20,
+          "fullTokens": 539,
+          "retryCallTokens": 11,
+          "grossSavedTokens": 528,
+          "schemaTokens": 135,
+          "netByR": {
+            "1": 373,
+            "4": 313,
+            "10": 193,
+            "20": -7
+          },
+          "breakEvenRemaining": 19,
+          "adoptionBreakEvenByR": {
+            "4": 40.7,
+            "10": 63.4
+          },
+          "skippedReason": null
+        },
+        {
+          "name": "bash",
+          "recorded": false,
+          "fullArgsChars": 347,
+          "retryCallChars": 30,
+          "hintChars": 78,
+          "hintTokens": 20,
+          "fullTokens": 87,
+          "retryCallTokens": 8,
+          "grossSavedTokens": 79,
+          "schemaTokens": 135,
+          "netByR": {
+            "1": 0,
+            "4": 0,
+            "10": 0,
+            "20": 0
+          },
+          "breakEvenRemaining": null,
+          "adoptionBreakEvenByR": {
+            "4": null,
+            "10": null
+          },
+          "skippedReason": "below-min-args"
+        },
+        {
+          "name": "read",
+          "recorded": false,
+          "fullArgsChars": 42,
+          "retryCallChars": 51,
+          "hintChars": 73,
+          "hintTokens": 19,
+          "fullTokens": 11,
+          "retryCallTokens": 13,
+          "grossSavedTokens": -2,
+          "schemaTokens": 135,
+          "netByR": {
+            "1": 0,
+            "4": 0,
+            "10": 0,
+            "20": 0
+          },
+          "breakEvenRemaining": null,
+          "adoptionBreakEvenByR": {
+            "4": null,
+            "10": null
+          },
+          "skippedReason": "below-min-args"
+        }
+      ]
+    },
+    "observability": {
+      "assemblies": 0,
+      "toolCalls": 6,
+      "singleCallSteps": 3,
+      "batchSteps": 1,
+      "batchCalls": 3,
+      "batchRoundTripsSaved": 2,
+      "hints": 1,
+      "retries": 2,
+      "retryAttempts": 2,
+      "retrySuccesses": 1,
+      "retryFailures": 1,
+      "retryRegistrations": 1,
+      "retrySkipped": 0,
+      "retryCharsSaved": 4806,
+      "retryTokensSaved": 1201,
+      "replayErrors": 0,
+      "jsonCompactions": 1,
+      "jsonCharsSaved": 431,
+      "jsonTokensSaved": 107,
+      "batchNudges": 1,
+      "retrySlots": 1,
+      "retryActive": 0,
+      "retrySuccessRate": 50,
+      "retrySchemaTokens": 135,
+      "retrySchemaChars": 522,
+      "grossEstimatedTokensSaved": 1308,
+      "singleCall": {
+        "sessions": 1,
+        "nudges": 1
+      }
+    }
+  }
+}

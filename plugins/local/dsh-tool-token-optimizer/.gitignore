@@ -1,0 +1,19 @@
+# 依赖与产物
+node_modules/
+*.tgz
+pnpm-lock.yaml
+
+# 实验与语料（体积大、且是“本机数据”，不入库）
+.corpus/
+.ab-fixtures/
+.ab-run/
+.cost-ab/
+*.jsonl
+*.jsonl.zstd
+
+# 仓库内合成代表性语料（由 tools/gen-corpus.mjs 生成，必须随仓库分发）
+!test/fixtures/corpus/
+!test/fixtures/corpus/*.jsonl
+
+# 系统文件
+.DS_Store

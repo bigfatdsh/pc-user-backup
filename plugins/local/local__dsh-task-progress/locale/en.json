@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Request progress",
-    "description": "A slim bar above the composer: it follows the todo list's completion ratio when the agent keeps one, and falls back to the session's average turn duration when it does not. Nothing is shown while idle.",
+    "title": "Request time estimate",
+    "description": "Predicts request time above the composer for one user request / turn: learns active durations from successful turns (excluding approval/answer waits), shows estimated total and remaining time, distinguishes completed/error/cancelled/blocked/ended terminal states, and keeps the current-turn todo count as secondary detail.",
     "detail": "docs/DETAIL.en.md"
   }
 }

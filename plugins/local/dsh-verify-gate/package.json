@@ -1,0 +1,68 @@
+{
+  "name": "dsh-verify-gate",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "自动验收门禁：模型改完代码准备收工时，自动运行项目的验收检查（测试/类型检查/lint），失败就把诊断回喂给模型继续修，最多 N 轮；通过才放行。",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "verify",
+    "verification",
+    "test",
+    "typecheck",
+    "gate"
+  ],
+  "license": "MIT",
+  "author": "yangletian",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bigfatdsh/dsh-verify-gate.git"
+  },
+  "homepage": "https://github.com/bigfatdsh/dsh-verify-gate#readme",
+  "bugs": {
+    "url": "https://github.com/bigfatdsh/dsh-verify-gate/issues"
+  },
+  "icon": "icon.svg",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "test",
+    "tools"
+  ],
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
+    "verify:live": "node tools/live-verify.mjs"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+    }
+  }
+}

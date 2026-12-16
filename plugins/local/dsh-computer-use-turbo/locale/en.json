@@ -1,0 +1,20 @@
+{
+  "name": "Computer Use Turbo",
+  "description": "Faster, cheaper GUI sessions: drops superseded intermediate batch screenshots while keeping the last frame, dedupes byte-identical observations within the current turn, and attributes no-effect clicks with coordinate-space-aware hints.",
+  "config": {
+    "enabled": "Master switch. When off, no listener is registered.",
+    "presets": "Agent preset ids this applies to; empty means every session.",
+    "dedupeImages": "Replace a byte-identical screenshot with a one-line equivalent notice when the referenced image is still in context.",
+    "strictImageDedupe": "Require a SHA-256 byte comparison; when bytes are unavailable, skip dedupe instead of guessing.",
+    "dedupeText": "Replace a verbatim-identical non-observation text result within the current turn with an equivalent notice.",
+    "textDedupeMinChars": "Minimum code points before text dedupe applies.",
+    "textCapHeadChars": "Code points kept at the head of long text results; 0 with textCapTailChars disables truncation (lossy, default off).",
+    "textCapTailChars": "Code points kept at the tail of long text results.",
+    "denyTools": "Tool names to remove from this Computer Use session's tool table (default empty).",
+    "clickFeedback": "When a mutating action leaves the screen byte-identical, name the action, coordinate, attempts, and next step.",
+    "noEffectEscalateAfter": "Consecutive no-effect mutating actions before escalating to keyboard navigation.",
+    "coordinateSpace": "Click coordinate space: auto detects from observation envelopes / orb coordinate-mode events (millifraction default); or force millifraction / pixel.",
+    "logSavings": "Write savings summary to the Host log.",
+    "verboseMetrics": "Include per-metric details in the Host log."
+  }
+}

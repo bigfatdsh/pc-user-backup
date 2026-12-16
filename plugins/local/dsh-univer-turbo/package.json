@@ -1,17 +1,9 @@
 {
   "name": "dsh-univer-turbo",
-  "version": "1.1.0",
+  "version": "1.2.2",
   "private": true,
   "type": "module",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/bigfatdsh/dsh-univer-turbo.git"
-  },
-  "homepage": "https://github.com/bigfatdsh/dsh-univer-turbo#readme",
-  "bugs": {
-    "url": "https://github.com/bigfatdsh/dsh-univer-turbo/issues"
-  },
-  "description": "把 dsh-univer-office 的工具调用成本压到极致：14 个 univer_* 工具收敛成一个紧凑门面（省 ~2,600 token/请求），结果进入对话前先做 JSON 语义压缩，重复的只读调用只回一行指针，batch 把 N 次往返压成 1 次，截图按预算与附件上限治理。",
+  "description": "把 dsh-univer-office 的调用成本压到极致：14 个 univer_* 工具收敛成一个紧凑门面（省 ~2,900 token/请求），参数表由活体能力投影自动跟随上游版本（0.4~0.6），结果进入对话前先做 JSON 语义压缩，重复只读调用只回一行指针，batch 把 N 次往返压成 1 次，截图按预算与附件上限治理。",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -34,7 +26,9 @@
     "./package.json": "./package.json",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./docs/*": "./docs/*",
-    "./advice": "./lib/advice.js"
+    "./advice": "./lib/advice.js",
+    "./capabilities": "./lib/capabilities.js",
+    "./tools/univer-contract": "./tools/univer-contract.mjs"
   },
   "files": [
     "lib",
@@ -42,8 +36,7 @@
     "test",
     "docs",
     "cordis.patch.yml",
-    "README.md",
-    "CHANGELOG.md"
+    "README.md"
   ],
   "meta": {
     "title": "Univer 调用提速降耗 Univer Turbo",
@@ -53,10 +46,6 @@
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
-  },
-  "engines": {
-    "node": ">=22.19.0",
-    "dsh": "^0.3.0-rc.1"
   },
   "scripts": {
     "test": "node --test \"test/*.test.js\"",

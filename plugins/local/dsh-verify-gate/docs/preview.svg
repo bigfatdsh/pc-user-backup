@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300" role="img" aria-label="An edit passes through a verification gate; a failure loops back for a fix">
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="64" y="66" width="150" height="168" rx="16" stroke="#64748b" stroke-width="4"/>
+    <path d="M92 108 H186 M92 134 H160 M92 160 H178 M92 186 H140" stroke="#64748b" stroke-width="6" opacity="0.65"/>
+    <path d="M240 150 H306" stroke="#3b82f6" stroke-width="5"/>
+    <path d="M296 140 L308 150 L296 160" stroke="#3b82f6" stroke-width="5"/>
+    <path d="M338 88 H330 A10 10 0 0 0 320 98 V202 A10 10 0 0 0 330 212 H338" stroke="#3b82f6" stroke-width="7"/>
+    <path d="M416 88 H424 A10 10 0 0 1 434 98 V202 A10 10 0 0 1 424 212 H416" stroke="#3b82f6" stroke-width="7"/>
+    <path d="M356 156 L372 173 L398 138" stroke="#22a06b" stroke-width="9"/>
+    <path d="M460 150 H506" stroke="#64748b" stroke-width="5"/>
+    <path d="M496 140 L508 150 L496 160" stroke="#64748b" stroke-width="5"/>
+    <circle cx="545" cy="104" r="24" stroke="#22a06b" stroke-width="5"/>
+    <path d="M534 104 L542 112 L556 94" stroke="#22a06b" stroke-width="5"/>
+    <circle cx="545" cy="196" r="24" stroke="#ef4444" stroke-width="5"/>
+    <path d="M535 186 L555 206 M555 186 L535 206" stroke="#ef4444" stroke-width="5"/>
+    <path d="M506 222 C 438 258, 268 258, 188 240" stroke="#ef4444" stroke-width="5" stroke-dasharray="14 12"/>
+    <path d="M198 228 L186 240 L202 246" stroke="#ef4444" stroke-width="5"/>
+  </g>
+</svg>

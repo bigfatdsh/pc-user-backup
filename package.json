@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugins-backup",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "description": "电脑用户备份：本机装的 DSH 插件快照（本地插件源码 + registry 离线归档 + univer-office 清单级 fork）与 profile 组合配置",
   "repository": {

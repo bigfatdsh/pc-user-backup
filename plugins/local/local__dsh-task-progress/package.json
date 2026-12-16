@@ -1,19 +1,21 @@
 {
   "name": "@local/dsh-task-progress",
-  "version": "0.4.1",
+  "version": "0.6.1",
   "private": true,
   "type": "module",
-  "description": "Harness Web UI 插件：发请求后，在输入框上方显示这次请求大约完成到几成——有任务清单时按清单算，没有时按会话平均耗时估计。",
+  "description": "Harness Web UI 插件：按一次用户请求/一个 turn 预测耗时——从成功轮次学习 active 时长（扣除等待审批/回答时间），主显示预计总时长与预计剩余时间，有当前轮清单时附带精确待办进度。",
   "keywords": [
     "dsh",
     "dsh-plugin",
     "progress",
-    "request"
+    "request",
+    "eta",
+    "time-prediction"
   ],
   "license": "MIT",
   "icon": "icon.svg",
   "engines": {
-    "dsh": ">=0.2.2-rc.1"
+    "dsh": ">=0.3.0-rc.2 <0.4.0"
   },
   "exports": {
     ".": "./index.js",
@@ -40,7 +42,7 @@
   ],
   "scripts": {
     "test": "node --test \"test/*.test.mjs\"",
-    "score": "node tools/evaluate.mjs"
+    "verify": "node tools/evaluate.mjs"
   },
   "dsh": {
     "bundle": {
@@ -50,7 +52,12 @@
       "platform": "web",
       "immediately": true,
       "inject": [
-        "@deepseek-ai/dsh-client-ui-conversation"
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-session-status"
       ]
     }
   },

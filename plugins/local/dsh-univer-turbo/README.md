@@ -38,7 +38,7 @@
 
 ---
 
-## 二、它做了什么（五个机制）
+## 二、它做了什么
 
 ### 1. 工具面收敛：14 个工具 → 1 个门面
 
@@ -46,23 +46,47 @@
 
 ```
 univer_screenshot  1800   univer_api        1276   univer_resources   957
-univer_execute      937   univer_import      917   univer_compile_svg 796
-univer_inspect      779   univer_unit        770   univer_lint        659
-univer_worktree     629   univer_print_pdf   615   univer_export      540
-univer_status       495   univer_new         341
-                                        合计 11,511 字符 ≈ 2,878~3,198 token
+univer_execute      937   univer_import      917   univer_export      825
+univer_compile_svg  796   univer_inspect     779   univer_unit        770
+univer_lint         659   univer_worktree    629   univer_print_pdf   622
+univer_status       495   univer_new         343
+                                        合计 11,805 字符 ≈ 2,952~3,279 token
 ```
 
-收敛成一个 `univer` 门面后：**2,804 字符 ≈ 701~779 token**，
-每个请求净省 **8,707 字符 ≈ 2,177~2,419 token（降幅 75.6%）**。
+收敛成一个 `univer` 门面后：**2,772 字符 ≈ 693~770 token**，
+每个请求净省 **9,033 字符 ≈ 2,259~2,509 token（降幅 76.5%）**。
+（0.5.1 时是 11,511 → 2,772，76.0%；0.6.2 给 `univer_export` 加了两个参数，
+省得更多。体积由 `test/capabilities.test.js` 守着：加参数不许把门面重新养肥。）
 
 **能力一个不少**，因为门面不重新实现任何东西：
 - 原始 14 个工具仍然注册在全局层，只是对这个 agent 打了 `restrict({deny})` 掩码；
 - 门面通过 `ctx.tools.get(name)`（**省略 scope = 全局视角**）取回**同一个**原始定义，
-  直接调 `definition.execute(args, exec)`——参数校验、错误类型、超时语义全部保持原样。
+  直接调 `definition.execute(args, exec)`。
 
-> 这两条都由**真实 ToolRuntime** 的集成测试守着（不是 mock）：
-> `test/integration.test.js` 里 `agent 只看到 ['univer']`、`全局定义仍可解析并成功执行`。
+门面**不假装自己等于底层工具**，以下三处差异是刻意的，也都写进了模型可见的描述：
+- **必填集与参数表来自活体投影**（见 1.5），比手抄表更严格——缺 `worktreeId` 会在本地就被拒；
+- **超时**：门面按底层声明的 `timeoutMs` 自己兜底（直调会绕过宿主的超时执行器）；
+- **审批**：`worktree merge/discard` 在插件里走宿主审批管线，门面直调会绕过它，
+  所以门面把它改成显式的 `force:true`——模型必须先问过用户。
+
+> 这些接线由**真实 ToolRuntime** 的集成测试守着（不是 mock）：
+> `test/integration.test.js` 里 `agent 只看到 ['univer']`、`全局定义仍可解析并成功执行`、
+> `技能加载前门面不进入工具表`。
+
+### 1.5 能力投影：门面 schema 的活体真源
+
+`dsh-univer-office` 的参数表是**会变的**：0.6.x 给 `univer_export` 加了 `worksheetId` /
+`tableId`（按工作表/数据表导出 CSV/TSV），0.5.x 把 `worktreeId` 变成写操作的必填。
+手抄一份参数表，上游每改一次就要再对一次，漏一次就是一次注定失败的往返。
+
+所以门面的参数表不再手写：
+
+- `lib/capabilities.js` 在装配时读**注册表里真实的 JSON Schema**，投影出参数名、类型、
+  数组元素类型、每个 op 的必填集；
+- 静态表 `ops.js` 只做兜底（插件没装、装配竞态），已知参数（含 `worksheetId`/`tableId`）都在里面；
+- 上游新增参数 → 自动追加到词表（按字典序，保证逐字节确定）；上游改必填 → 本地校验立刻跟着改；
+- `test/capabilities.test.js` 直接解析**已安装插件**的产物，断言"上游声明的每个参数都能在门面里传"，
+  换版本时这条测试会先亮红。
 
 ### 2. 结果压缩：先按 JSON 语义压，再按文本预算截
 
@@ -270,52 +294,35 @@ next: call status{file} to get a valid unitId
 
 ## 四、安装
 
-**前置**：`dsh-univer-office` 必须是一个**能被宿主加载**的版本。在 DSH 0.3.0-rc.1 上，
-registry 的 0.7.0 因为 `@deepseek-ai/dsh-*` peer 区间只写到 `^0.2.2-rc.1`，会被版本门判成
-`incompatible-version`——它的 bundle `rows` 为空，14 个工具一个都不注册，本插件的门面自然也无从建立。
+兼容 `dsh-univer-office` **0.4 ~ 0.6**。0.5.1 与 0.6.2 都在真实会话里端到端跑过：
+建 worktree → 建单元 → `execute` 写值 → `inspect` → 导出 xlsx / **CSV（带 `worksheetId`）**
+→ 截图 → `batch` → 重复调用命中指针 → `worktree discard` 的 `force` 闸门。
+0.6.2 安装后另有 `test/capabilities.test.js` 对着**真实产物**验证参数面
+（`univer_export` 的 `worksheetId`/`tableId`、写操作的 `worktreeId` 必填），
+以及 `tools/smoke-installed.mjs` 在真实 ToolRuntime 上验证门面注册、门控与转发。
 
-本机的做法是把它接管成本地 fork（只改清单，不改包内代码）：
+```bash
+NODE="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/node/bin/node"
+PNPM="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/pnpm/bin/pnpm.mjs"
+PKG=/Users/yangletian/Documents/deepseek-harness/default-workspace/dsh-univer-turbo
 
-```powershell
-# 1) 上游产物落到源码目录
-robocopy C:\Users\86133\.dsh\profiles\desktop\node_modules\dsh-univer-office `
-        C:\Users\86133\.dsh\src\dsh-univer-office /E
-
-# 2) 清单改三处：version → 0.7.0-dsh030.1；加 engines.dsh: ^0.3.0-rc.1；
-#    8 个 dsh-* peer 区间并上 " || ^0.3.0-rc.1"
-
-# 3) 装回并挂载（先 remove_bundle 旧的 registry 版）
-plugin_manager install_bundle  target: C:\Users\86133\.dsh\src\dsh-univer-office
+# 打包 → 改写 profile 依赖 → 安装（profile 是 pnpm workspace，hoisted）
+cd "$PKG" && $NODE $PNPM pack --pack-destination "$PKG"   # → dsh-univer-turbo-1.2.2.tgz
+cd ~/.dsh/profiles/desktop && $NODE $PNPM add "file:$PKG/dsh-univer-turbo-1.2.2.tgz"
 ```
 
-`link:` 装法**不会**把 fork 的运行时依赖装进 profile，所以 fork 目录必须自带 `node_modules`，
-否则宿主加载时会报 `ERR_MODULE_NOT_FOUND: Cannot find package '@puppeteer/browsers'`：
+装完确认 `package.json` 的 deps 指向新 tgz、`dsh.profile.bundles` 里仍有 `dsh-univer-turbo`，
+然后**重启宿主**（Host 插件不会热加载）。
 
-```powershell
-$node = "C:\Users\86133\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe"
-$pnpm = "C:\Users\86133\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\pnpm\bin\pnpm.mjs"
-cd C:\Users\86133\.dsh\src\dsh-univer-office
-$env:PATH = "C:\Users\86133\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin;$env:PATH"
-& $node $pnpm install --prod --registry=https://registry.npmmirror.com
-```
-
-本插件自己：
-
-```powershell
-plugin_manager install_bundle  target: C:\Users\86133\.dsh\src\dsh-univer-turbo
-```
-
-装完确认 profile 的 `package.json` 里 **两处**都有 `dsh-univer-turbo`：
-`dependencies`（`link:`）**和** `dsh.profile.bundles`。只写 deps 不会被组合，
-`cordis.patch.yml` 里 `- id: univer-turbo` 那段配置就匹配不到任何行
-（1.0.11 及以前正是踩在这个坑上：装了、配置也写了，但从未生效）。
-`dsh.profile.bundles` 的顺序即补丁层顺序，本行应排在 `dsh-univer-office` 之后。
+然后确认 profile 的 `package.json` 里 **两处**都有它（deps + `dsh.profile.bundles`），
+并**重启宿主**。`dsh.profile.bundles` 的顺序即补丁层顺序；本插件靠 `tools/change`
+补装，顺序不敏感，保持和 `dsh-univer-office` 相邻便于排查即可。
 
 **回滚**（三级，从轻到重）：
 
 1. `cordis.patch.yml` 里给这一行加 `disabled: true` → 立即回到未安装状态；
 2. 从 `dsh.profile.bundles` 里删掉这一行；
-3. `plugin_manager remove_bundle target: dsh-univer-turbo`。
+3. `dsh plugin --profile desktop remove dsh-univer-turbo`。
 
 ---
 
@@ -327,6 +334,7 @@ plugin_manager install_bundle  target: C:\Users\86133\.dsh\src\dsh-univer-turbo
 |---|---|---|
 | `collapseTools` | `true` | 是否收窄工具面（关掉则也不注册门面，避免白占 schema） |
 | `facadeName` | `'univer'` | 门面工具名 |
+| `gateFacade` | `true` | 门面跟随 univer 插件的技能门控：`univer*`/`office*` 技能加载前**不声明**（省掉非办公会话每个请求的 ~450 token）；技能加载（包括斜杠 `/univer`）后出现；`false` 则常驻 |
 | `compactResults` | `true` | 结果压缩总开关 |
 | `maxInlineChars` | `1400` | 单条结果的内联预算（字符） |
 | `maxArrayItems` / `maxStringChars` | `40` / `240` | JSON 剪枝第一档 |
@@ -334,7 +342,7 @@ plugin_manager install_bundle  target: C:\Users\86133\.dsh\src\dsh-univer-turbo
 | `maxDepth` | `8` | JSON 最大深度 |
 | `memoizeReads` | `true` | 只读记忆化 |
 | `memoPayloadChars` | `600` | 命中时载荷小于该值就重发，否则只回指针 |
-| `screenshotBudget` | `8` | 每个会话最多投递几张截图；`0` = 不限制 |
+| `screenshotBudget` | `8` | 每个 agent 会话最多投递几张截图（按张数部分投递）；`0` = 不限制 |
 | `dedupeImages` | `true` | 同一目标不重复投递图片 |
 | `stripEcho` | `true` | 删掉结果里只是回声调用参数的字段 |
 | `opBudgets` | `{svg:480, lint:900, screenshot:800}` | 按 op 收紧内联预算 |
@@ -354,16 +362,20 @@ plugin_manager install_bundle  target: C:\Users\86133\.dsh\src\dsh-univer-turbo
 NODE=/Users/yangletian/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin/node
 
 $NODE tools/extract-runtime.mjs      # 从 app.asar 提取真实运行时（只需一次）
-$NODE --test "test/*.test.js"        # 34 项测试
+$NODE --test "test/*.test.js"        # 69 项测试（当前运行时 0.2.2-rc.5 全绿）
 $NODE tools/measure.mjs              # 复算工具面省量
 ```
 
-- `test/unit.test.js`（23 项）：压缩算法、记忆化、op 归一化、配置健壮性、门面行为
-  （本地报错、指针、写失效、batch、并发、截图预算/去重/分片、错误格式化）。
-- `test/integration.test.js`（6 项）：**真实 Cordis + 真实 ToolRuntime**——
+- `test/unit.test.js`（38 项）：压缩算法、记忆化、op 归一化、配置健壮性、门面行为
+  （本地报错、指针、写失效、batch、并发、截图预算/去重/分片、force 语义、
+  `worktree merge/discard` 的 force 闸门、错误提示与错误上界）。
+- `test/integration.test.js`（11 项）：**真实 Cordis + 真实 ToolRuntime**——
   收窄是否真的生效、受限后门面还能不能调起来、`tools/post-execute` 在 agent 作用域
-  会不会被真的派发、失败结果是否逐字节放行、没有 univer 工具时是否安静退场。
+  会不会被真的派发、失败结果是否逐字节放行、没有 univer 工具时是否安静退场、
+  技能门控在 admission 层是否真的挡住/放行门面（含斜杠调用 `/univer` 这条路径）。
   真实运行时缺失时整组**跳过**而不是失败。
+- `test/capabilities.test.js`（8 项）：**对着已安装插件产物**验证能力投影——
+  参数不漏、必填不假、0.6.x 新参数自动生效、体积不反弹。
 - `test/cache.test.js`（5 项）：前缀缓存不变量、重复安装幂等、门面文本确定性、装配永不抛错。
 
 度量脚本用真实运行时的 `parameterSchemaSpecToJsonSchema` 编译真实工具定义，
@@ -380,7 +392,12 @@ $NODE tools/measure.mjs              # 复算工具面省量
 - **成本结构决定了「省往返」比「省结果」更重要**：一条结果只付一次生成代价，
   却要付 N 次携带代价。所以 `batch` 的收益通常大于压缩同一条结果。
 - **本插件不改变模型看到的事实**：它只减少重复、冗余与占位符；
-  报错、结论、ID、计数一个不动。
+  报错、结论、ID、计数一个不动。唯一的例外是错误文本超过 4,000 字符时只保留首尾，
+  并在中间写明丢了多少。
+- **记忆化以「本 facade 观察到的写操作」为失效信号**：另一个会话/进程改了同一份文件，
+  本会话的缓存不会自动失效（截图去重同理）。跨进程协作时先 `status` 重新确认。
+- **截图预算按 agent 会话计**：同一次会话里多个 agent 各有自己的门面实例，
+  预算不共享（`univer_screenshot` 的预算本来也是给单个 agent 的护栏）。
 
 ---
 
@@ -388,14 +405,17 @@ $NODE tools/measure.mjs              # 复算工具面省量
 
 ```
 lib/
-  index.js      Cordis 外壳：每 agent 安装、收窄工具面、注册兜底压缩
+  index.js      Cordis 外壳：每 agent 安装、技能门控、收窄工具面、注册兜底压缩
   facade.js     门面：op 派发、本地校验、记忆化、batch、截图治理、错误格式化
-  ops.js        op 表：门面与真实工具之间唯一的映射真源 + 模型可见的 schema/描述
+  capabilities.js 能力投影：从注册表真实 schema 派生参数表/必填集（schema 活体真源）
+  ops.js        静态契约与兜底：op→工具、读写语义、别名、参数类型兜底 + 描述/schema 生成
   compact.js    结果压缩：JSON 语义剪枝（阶梯） + 文本预算 + 诚实省略说明
   memo.js       只读记忆化：稳定键、LRU、写失效
   config.js     配置解析：非法输入退化、数值夹紧
 test/           单元 / 真实运行时集成 / 前缀缓存不变量
 tools/          extract-runtime.mjs（提取真实运行时）、measure.mjs（复算省量）
+                univer-contract.mjs（解析已安装插件的真实参数表，供契约测试）
+                smoke-installed.mjs（对**已安装产物**跑真实 ToolRuntime 冒烟）
 docs/           DESIGN.md（设计取舍）、MEASUREMENTS.md（实测数据）
                 PPT_STANDARD.md（课堂演讲 PPT 版式标准，现行版）
 ```

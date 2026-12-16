@@ -28,6 +28,8 @@
  * @module dsh-session-cost/config
  */
 
+import { DEFAULT_CURRENCY } from './pricing.js'
+
 /** 声明本 schema 的 vendor 字段。 */
 const VENDOR = 'dsh-session-cost'
 
@@ -167,6 +169,20 @@ export function validateConfig(raw) {
         holidays.push(day)
       }
       config.holidays = holidays
+    }
+  }
+
+  // 内置价目表以 CNY 录入；非 CNY 只影响符号，若不配置自己的价目就会把人民币
+  // 数字当成外币显示。要求必须同时提供 prices 或 defaultPrice（pricing 层在
+  // 非 CNY 时也会停用内置表）。
+  if (config.currency !== undefined && config.currency !== DEFAULT_CURRENCY) {
+    const hasPrices = Array.isArray(config.prices) && config.prices.length > 0
+    const hasDefaultPrice = config.defaultPrice !== undefined
+    if (!hasPrices && !hasDefaultPrice) {
+      issues.push({
+        message: `currency 只影响显示符号；内置价目表以 ${DEFAULT_CURRENCY} 录入，使用非 ${DEFAULT_CURRENCY} 币种时必须同时配置 prices 或 defaultPrice`,
+        path: ['currency'],
+      })
     }
   }
 

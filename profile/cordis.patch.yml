@@ -21,11 +21,11 @@
   name: "@deepseek-ai/dsh-client-ui-chat"
   config:
     transcriptView: standard
-    performanceUsage: compact
+    performanceUsage: detailed
 - id: ui-settings
   name: "@deepseek-ai/dsh-client-ui-settings"
   config:
-    enabled: false
+    enabled: true
 
 # ── 阿里云百炼工作空间：独立 provider 路由 ─────────────────────────────────────
 # 关键：`llm-pi-ai` 这一行 **dsh-base 里已经挂好了**（dormant，零路由），不需要也不应该
@@ -60,10 +60,18 @@
               - image
   disabled: false
 
+- id: dsh-context
+  name: dsh-context
+  config:
+    defaultOverviewRange: 7d
+    overviewAutoSteps: "100"
+    promptPrefix: ""
+    promptSuffix: ""
+
 # >>> windows-edition
 # ── Windows 桌面适配层 ───────────────────────────────────────────────────────
 # Layer ownership (one owner per stage; see README «分层»):
-# tool results -> tool-token-optimizer (exec-optimizer resultCap OFF)
+# tool results -> tool-token-optimizer
 # univer_* -> univer-turbo (maxInlineChars <= tto budget)
 # memory -> memory-lite (per-workspace peers)
 # transport -> cookie-guard
@@ -73,18 +81,17 @@
   config:
     parallelDefault: true
     retryDefault: true
-    resultCapDefault: false
     jsonCompactDefault: true
-    cacheSafeDefault: true
-    repeatGuardDefault: true
-    lazyToolsDefault: false
-    autoCompactDefault: false
-    resultCapChars: 8192
-    autoCompactTokens: 300000
-    repeatStopAfter: 4
-    lazyCore: ""
     persist: true
+    persistStats: true
     log: false
+
+# 2.0.0 起 exec-optimizer 不再自己调 compactNow（agent/pre-step 时必然失败）；
+# 提前压缩改用宿主自带的 compaction-basic，在 30% 上下文处触发。
+- id: compaction-basic
+  name: "@deepseek-ai/dsh-compaction-basic"
+  config:
+    thresholdRatio: 0.3
 - id: memory-lite
   name: "@alanzhao/dsh-memory-lite"
   config:
@@ -109,6 +116,7 @@
       - retry_tool
       - load_tools
     logSavings: false
+    persistStats: true
     recovery: spill
     recoveryTtlHours: 168
     recoveryMaxMB: 512
@@ -132,3 +140,13 @@
     writeCostHint: true
     pptLayoutHint: true
     debug: false
+- id: action-cards
+  name: "@deepseek-ai/dsh-action-cards"
+  config:
+    enabled: true
+- id: ui-sidebar-documentpreview
+  name: "@deepseek-ai/dsh-client-ui-sidebar-documentpreview"
+  config:
+    newFilePreview: true
+
+# <<< windows-edition

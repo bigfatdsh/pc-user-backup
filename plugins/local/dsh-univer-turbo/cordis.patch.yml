@@ -21,6 +21,10 @@
         collapseTools: true
         # 门面工具名（模型看到的名字）。
         facadeName: 'univer'
+        # 门面跟随 univer 插件的技能门控：`univer*` / `office*` 技能加载前不声明，
+        # 省掉非办公会话每个请求约 350~450 token。技能加载后自动出现。
+        # 想要「门面常驻」的旧行为，把它改成 false。
+        gateFacade: true
         # 结果压缩总开关。
         compactResults: true
         # 单个纯文本结果的内联预算（字符）。超过就先做 JSON 语义剪枝，再按预算截断。

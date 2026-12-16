@@ -1,5 +1,5 @@
 #!/bin/sh
-# One command for any runner (local or CI): contract tests + scorecard.
+# One command for any runner (local or CI): tests + contract verifier.
 set -eu
 cd "$(dirname "$0")/.."
 node --test "test/*.test.mjs"

@@ -1,0 +1,20 @@
+{
+  "name": "Computer Use Turbo",
+  "description": "GUI 会话提速与省 token：只去掉会被后续观察覆盖的批处理中间截图（保留最后一张），同 turn 内逐字节去重并在引用失效时放弃，无效果点击按坐标口径给出归因反馈。",
+  "config": {
+    "enabled": "总开关。关闭后插件不注册任何监听器。",
+    "presets": "启用的预设 id 列表；留空表示对所有会话生效。",
+    "dedupeImages": "逐字节相同的截图在引用图仍在上下文时用一行等价说明替代。",
+    "strictImageDedupe": "图片去重要求 SHA-256 逐字节比较；读不到字节时放弃去重而不是猜。",
+    "dedupeText": "当前 turn 内逐字相同的非观察文本结果用等价说明替代。",
+    "textDedupeMinChars": "触发文本去重的最小码点数。",
+    "textCapHeadChars": "长文本留头码点数；与 textCapTailChars 之和为 0 表示不启用（有损，默认关闭）。",
+    "textCapTailChars": "长文本留尾码点数。",
+    "denyTools": "要从 Computer Use 会话工具表里摘掉的工具名（默认留空）。",
+    "clickFeedback": "会改变界面的动作之后画面逐字节没变时，点名动作、坐标、次数与下一步。",
+    "noEffectEscalateAfter": "连续多少次无效果后升级为改用键盘导航。",
+    "coordinateSpace": "点击坐标口径：auto 从观察信封 / orb 坐标模式事件自动识别（默认 millifraction）；也可固定为 millifraction / pixel。",
+    "logSavings": "把省量写入 Host 日志。",
+    "verboseMetrics": "日志里附上分项统计。"
+  }
+}

@@ -49,14 +49,17 @@ export const OFFICIAL_PRICING = Object.freeze({
 })
 
 /**
- * 2026 年中国法定节假日（仅列**放假**日期，调休上班日都落在周末，本来就按空闲计费）。
+ * 内置节假日表的权威来源：
+ * - 2026：《国务院办公厅关于 2026 年部分节假日安排的通知》
+ * - 2027：《国务院办公厅关于 2027 年部分节假日安排的通知》（国办发明电〔2026〕10 号，
+ *   2026-11-05，https://www.gov.cn/zhengce/zhengceku/202611/content_7085102.htm）
  *
- * 依据：官方计费脚注「北京时间周一至周五（不含中国法定节假日）9:00–12:00、
- * 14:00–18:00 为高峰时段；其余时段，包括周末及中国法定节假日全天均为空闲时段」，
- * 以及《国务院办公厅关于 2026 年部分节假日安排的通知》。
+ * 只列**放假**日期；调休上班日都落在周末，本来在峰谷规则里就按空闲计费。
+ * 官方计费脚注：「北京时间周一至周五（不含中国法定节假日）9:00–12:00、
+ * 14:00–18:00 为高峰时段；其余时段，包括周末及中国法定节假日全天均为空闲时段」。
  *
- * ⚠️ 每年 11 月国务院公布次年安排后，需要在这里补下一年的日期，或改用
- * `holidays` 配置项自行下发。
+ * ⚠️ 每年 11 月国务院公布次年安排后，需要在这里补下一年的日期，或让用户通过
+ * `holidays` 配置项补充。`holidayWarnings()` 会在启动时对未覆盖的年份发 warning。
  */
 export const VALLEY_HOLIDAYS_2026 = Object.freeze([
   '2026-01-01', '2026-01-02', '2026-01-03', // 元旦
@@ -69,6 +72,24 @@ export const VALLEY_HOLIDAYS_2026 = Object.freeze([
   '2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04',
   '2026-10-05', '2026-10-06', '2026-10-07', // 国庆
 ])
+
+export const VALLEY_HOLIDAYS_2027 = Object.freeze([
+  '2027-01-01', '2027-01-02', '2027-01-03', // 元旦
+  '2027-02-05', '2027-02-06', '2027-02-07', '2027-02-08', '2027-02-09',
+  '2027-02-10', '2027-02-11', '2027-02-12', '2027-02-13', // 春节
+  '2027-04-03', '2027-04-04', '2027-04-05', // 清明
+  '2027-05-01', '2027-05-02', '2027-05-03', '2027-05-04', '2027-05-05', // 劳动节
+  '2027-06-09', // 端午
+  '2027-09-15', // 中秋
+  '2027-10-01', '2027-10-02', '2027-10-03', '2027-10-04',
+  '2027-10-05', '2027-10-06', '2027-10-07', // 国庆
+])
+
+/** 内置节假日表：年份 → 放假日数组。 */
+export const BUILTIN_HOLIDAYS = Object.freeze({
+  2026: VALLEY_HOLIDAYS_2026,
+  2027: VALLEY_HOLIDAYS_2027,
+})
 
 /** 北京时间的偏移毫秒数（中国全境单一时区，无夏令时）。 */
 const BEIJING_OFFSET_MS = 8 * 3600 * 1000
@@ -99,19 +120,39 @@ export function isPeakAt(epochMs, holidays) {
   return false
 }
 
-/** 把配置里的节假日数组折成查找集合；未配置时回落到 {@link VALLEY_HOLIDAYS_2026}。 */
-function holidaySet(holidays) {
-  if (holidays === undefined) return new Set(VALLEY_HOLIDAYS_2026)
-  return new Set(holidays)
+/**
+ * 合并内置节假日表与用户补充的 `holidays`：
+ * 用户补充的日期**追加**进来，不会丢掉内置表里的日期。
+ *
+ * @param userHolidays - 配置里的节假日数组（可缺省）。
+ * @returns `{ holidays, years, userYears }`：合并后的日期集合、内置表覆盖年份，
+ *   以及用户至少补充过一天但**不代表全年完整**的年份集合。
+ */
+function holidayTable(userHolidays) {
+  const holidays = new Set()
+  const years = new Set()
+  const userYears = new Set()
+  for (const [year, dates] of Object.entries(BUILTIN_HOLIDAYS)) {
+    years.add(year)
+    for (const day of dates) holidays.add(day)
+  }
+  if (Array.isArray(userHolidays)) {
+    for (const day of userHolidays) {
+      if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) continue
+      holidays.add(day)
+      userYears.add(day.slice(0, 4))
+    }
+  }
+  return { holidays, years, userYears }
 }
 
 /**
  * 归一化一条用户自定义价格。
  *
- * 允许三种写法，便于手写配置：
+ * 允许两种写法，便于手写配置：
  * - `{ hit, miss, out }`            —— 单值，峰谷同价
  * - `{ hit: [谷, 峰], ... }`        —— 显式给两档
- * - `{ value: 1.5, ... }`           —— 同上，等价于单值
+ * 单价必须是有限非负数；配置校验（config.js）只接受 number 或两元组。
  *
  * @param raw - 配置里的原始对象。
  * @returns 三桶均为 `[谷, 峰]` 二元组的价目，非法输入返回 undefined。
@@ -140,7 +181,7 @@ function toPrice(value) {
  * 解析插件配置为一份可复用的计价选项。
  *
  * @param config - Cordis 传入的插件配置（可能只有部分字段）。
- * @returns 计价选项：自定义价目表、默认价、币种、峰谷开关与节假日集合。
+ * @returns 计价选项：自定义价目表、默认价、币种、峰谷开关、合并后的节假日集合等。
  */
 export function resolvePricingOptions(config) {
   const source = config ?? {}
@@ -158,24 +199,76 @@ export function resolvePricingOptions(config) {
   custom.sort((left, right) => right.match.length - left.match.length)
 
   const fallback = normalizePriceEntry(source.defaultPrice)
+  const currency = typeof source.currency === 'string' && source.currency.trim() !== ''
+    ? source.currency.trim().toUpperCase().slice(0, 8)
+    : DEFAULT_CURRENCY
+  const { holidays, years, userYears } = holidayTable(Array.isArray(source.holidays) ? source.holidays : undefined)
   return {
-    currency: typeof source.currency === 'string' && source.currency.trim() !== ''
-      ? source.currency.trim().toUpperCase().slice(0, 8)
-      : DEFAULT_CURRENCY,
+    currency,
+    // 内置价目表以人民币录入；其它币种只能使用用户配置的 prices / defaultPrice，
+    // 否则会把人民币数字标成外币。
+    useOfficial: currency === DEFAULT_CURRENCY,
     peakPricing: source.peakPricing !== false,
     estimateFailedAttempts: source.estimateFailedAttempts !== false,
     custom,
     fallback,
-    holidays: holidaySet(Array.isArray(source.holidays) ? source.holidays : undefined),
+    holidays,
+    // 只有内置表算「完整覆盖」；用户补一天不能当作整年已覆盖。
+    holidayYears: years,
+    userHolidayYears: userYears,
   }
+}
+
+/** 把任意嵌套值按键名排序，用于生成稳定的配置指纹。 */
+function stableNormalize(value) {
+  if (Array.isArray(value)) return value.map(stableNormalize)
+  if (value !== null && typeof value === 'object') {
+    const out = {}
+    for (const key of Object.keys(value).sort()) out[key] = stableNormalize(value[key])
+    return out
+  }
+  return value
+}
+
+/** 稳定序列化：对象键排序、数组保持顺序。 */
+export function stableSerialize(value) {
+  return JSON.stringify(stableNormalize(value))
+}
+
+/**
+ * 归一化后的计价选项指纹。
+ *
+ * 投影的 `stateVersion` 会把它混进去：用户改价目、峰谷开关、节假日、币种或
+ * 失败估算开关后，版本号随指纹变化，DSH 会丢弃旧会话的投影状态并重放，
+ * 避免同一会话里新旧价格混用。
+ *
+ * @param options - {@link resolvePricingOptions} 的结果。
+ * @returns 稳定序列化后的 JSON 字符串。
+ */
+export function pricingFingerprint(options) {
+  const normalizePrice = (price) => price === undefined ? null : {
+    hit: [...price.hit],
+    miss: [...price.miss],
+    out: [...price.out],
+  }
+  return stableSerialize({
+    currency: options.currency,
+    useOfficial: options.useOfficial !== false,
+    peakPricing: options.peakPricing,
+    estimateFailedAttempts: options.estimateFailedAttempts,
+    custom: (Array.isArray(options.custom) ? options.custom : [])
+      .map((entry) => ({ match: entry.match, price: normalizePrice(entry.price) })),
+    fallback: normalizePrice(options.fallback),
+    holidays: [...(options.holidays ?? [])].sort(),
+  })
 }
 
 /**
  * 为一个模型名解析单价。
  *
- * 匹配顺序：自定义价目表（最长关键字优先）→ 内置官方价目表（同样最长优先）
- * → `defaultPrice`（若配置了）。都没有则返回 undefined，调用方应把这次请求
- * 的 token 计入「未计价」而不是猜一个价格。
+ * 匹配顺序：自定义价目表（最长关键字优先）→ 内置官方价目表（同样最长优先，
+ * 仅当币种为 CNY 时启用）→ `defaultPrice`（若配置了）。都没有则返回 undefined，
+ * 调用方应把这次请求的 token 计入「未计价」而不是猜一个价格。
  *
  * @param model - 路由到的模型名（大小写不敏感的子串匹配）。
  * @param options - {@link resolvePricingOptions} 的结果。
@@ -192,7 +285,7 @@ export function resolvePrice(model, options, peak) {
   for (const { match, price } of options.custom) {
     if (name.includes(match)) return pick(price)
   }
-  if (name !== '') {
+  if (name !== '' && options.useOfficial !== false) {
     const keys = Object.keys(OFFICIAL_PRICING).sort((left, right) => right.length - left.length)
     for (const key of keys) {
       if (name.includes(key)) return pick(OFFICIAL_PRICING[key])
@@ -220,4 +313,70 @@ export function attemptMicros(buckets, price) {
     + buckets.cacheReadTokens * price.hit
     + buckets.outputTokens * price.out,
   )
+}
+
+/**
+ * 失败重试估算倍率。
+ *
+ * 无 usage 的失败请求只在服务端已受理并计费时才估（TRANSPORT / TIMEOUT /
+ * EMPTY_RESPONSE）。它们的真实输入 token 没有记录，估算以**同 step 后续一次
+ * 有 usage 请求的输入桶**为参考；但参考值可能大于或小于失败那次请求的真实
+ * 输入，所以没有「下界」可言。这里刻意只取参考值的 50%，并只算未命中输入 +
+ * 缓存命中输入（缓存写入与输出记 0），得到一个偏保守的「估算」口径。
+ */
+export const FAILED_ATTEMPT_ESTIMATE_FACTOR = 0.5
+
+/**
+ * 计算一次无 usage 的失败尝试的估算金额（微元）。
+ *
+ * 公式：
+ *   round(0.5 × (参考请求的未命中输入 × 未命中价 + 参考请求的缓存命中输入 × 命中价))
+ * 使用**失败 attempt 自己的**路由与时刻对应的单价；缓存写入与输出不参与估算。
+ *
+ * @param referenceBuckets - 后续一次有 usage 请求的 token 桶（参考值）。
+ * @param price - 失败 attempt 在自身路由/时刻下的单价。
+ * @returns 估算微元（非负整数）。
+ */
+export function estimateFailedAttemptMicros(referenceBuckets, price) {
+  const inputMicros = referenceBuckets.uncachedInputTokens * price.miss
+    + referenceBuckets.cacheReadTokens * price.hit
+  return Math.round(inputMicros * FAILED_ATTEMPT_ESTIMATE_FACTOR)
+}
+
+/**
+ * 计算启动时该提示的节假日覆盖 warning。
+ *
+ * 检查北京时间的当前年份与下一年：内置节假日表没有完整覆盖某年时返回 warning。
+ * 用户 `holidays` 只补充部分日期，不代表该年完整，因此不会抑制整年 warning；
+ * 若用户至少补了该年一天，提示里会说明可能不完整。
+ *
+ * @param options - {@link resolvePricingOptions} 的结果。
+ * @param now - 当前时刻（毫秒）；测试可注入固定值。
+ * @returns warning 文本数组；都已覆盖时为空数组。
+ */
+export function holidayWarnings(options, now = Date.now()) {
+  const covered = options?.holidayYears instanceof Set
+    ? options.holidayYears
+    : new Set(Object.keys(BUILTIN_HOLIDAYS))
+  const userYears = options?.userHolidayYears instanceof Set
+    ? options.userHolidayYears
+    : new Set()
+  const epoch = Number.isFinite(now) ? now : Date.now()
+  const year = new Date(epoch + BEIJING_OFFSET_MS).getUTCFullYear()
+  const warnings = []
+  for (const candidate of [year, year + 1]) {
+    if (covered.has(String(candidate))) continue
+    if (userYears.has(String(candidate))) {
+      warnings.push(
+        `dsh-session-cost: 内置节假日表未覆盖 ${candidate} 年（用户 holidays 仅补充了该年部分日期，可能不完整），`
+        + '请确认是否已覆盖该年全部法定节假日；未覆盖的日期仍按工作日规则判定峰谷（见 README）。',
+      )
+    } else {
+      warnings.push(
+        `dsh-session-cost: 节假日表未覆盖 ${candidate} 年，该年峰谷判定仅按周末规则计算；`
+        + '请通过 holidays 配置补充该年放假日期，或更新插件内置表（见 README）。',
+      )
+    }
+  }
+  return warnings
 }

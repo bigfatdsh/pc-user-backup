@@ -1,0 +1,14 @@
+- insert:
+    - id: verify-gate
+      name: 'dsh-verify-gate'
+      config:
+        enabled: true
+        checks: []
+        projectFile: .dsh-verify.json
+        autoDetect: true
+        maxAttempts: 2
+        timeoutMs: 120000
+        maxOutputChars: 6000
+        guidance: true
+        subagents: true
+        slashCommand: true

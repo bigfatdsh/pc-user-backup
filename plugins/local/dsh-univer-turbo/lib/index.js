@@ -35,6 +35,7 @@ import { installWriteCostHint, installPptLayoutHint } from './advice.js';
 import { diag } from './diag.js';
 import { compactContent } from './compact.js';
 import { normalizeConfig } from './config.js';
+import { projectCapabilities } from './capabilities.js';
 import { createFacade } from './facade.js';
 import { createMemo } from './memo.js';
 
@@ -46,6 +47,15 @@ export const inject = ['agents'];
 
 /** 被本插件接管的工具前缀。 */
 const TOOL_PREFIX = /^univer[_-]/;
+
+/**
+ * 能激活门面的技能名。
+ *
+ * `dsh-univer-office` 用同一套名字做 `activationGate`：技能加载之前，14 个工具
+ * 既不声明也不调度。门面必须跟着同一扇门走，否则「加载技能才披露工具」的约定
+ * 会被一个常驻的 `univer` 工具悄悄破坏（那 1,800 字符就是每个请求都要付的）。
+ */
+const ACTIVATION_SKILL = /^(?:univer|office)(?:-|$)/;
 
 /** 绝不触碰的保留工具（`restrict()` 点名它会直接抛错）。 */
 const RESERVED = new Set(['run_code']);
@@ -114,17 +124,11 @@ function install(ctx, config) {
     tokensSaved: 0,
   };
 
-  /**
-   * 是否至少成功收窄过一个 `univer_*` 工具。
-   *
-   * 只服务于**启动自检**：上游插件没挂载时（最常见是被 DSH 版本门拒绝成
-   * `incompatible-version`），本插件会「静默成功」——门面建不起来，原始工具也不存在，
-   * 日志里一条失败都没有。2026-12-13 就是因为这个静默，问题被埋了很久。
-   */
-  let sawUniverTool = false;
-
   /** 已接线过的 agent（按对象身份记账，重复的 created 事件不会重复接线）。 */
   const wired = new WeakSet();
+
+  /** 已创建的门面实例（只读统计用；每个 agent 作用域一个）。 */
+  const facades = [];
 
   /**
    * 已经 `inject(['tools'])` 兑现、但**可能还没完成收窄**的作用域。
@@ -168,8 +172,29 @@ function install(ctx, config) {
       // `tools/change` 在每一次注册后都会广播。所以这里必须做**增量**收窄——
       // 只处理「这一轮新出现的」工具。早先的版本用一个布尔量 latch，
       // 结果在第一个工具出现时就锁死，其余 13 个永远漏网（本机插桩实测复现）。
-      const discovered = discoverUniverTools(tools);
-      if (cfg.diag) diag('discover', { label, discovered: discovered.length, names: discovered.slice(0, 20), denied: state.denied.size });
+      const discovered = discoverUniverTools(tools).filter((name) => name !== cfg.facadeName);
+      // 能力投影：门面 schema 的唯一真源是**底层工具当前声明的参数表**。
+      // 在上游升级（0.6.x 给 export 加了 worksheetId/tableId）时，这里自动跟上。
+      state.capabilities = projectCapabilities((toolName) => safeGet(tools, toolName));
+      state.capabilitiesSignature = state.capabilities.signature;
+      if (cfg.diag) {
+        diag('discover', {
+          label,
+          discovered: discovered.length,
+          names: discovered.slice(0, 20),
+          denied: state.denied.size,
+          capabilities: { present: state.capabilities.present.length, missing: state.capabilities.missing, extras: state.capabilities.extras },
+        });
+      }
+      // 自愈：上一次请求的工具表里出现了原始 univer 工具，说明门控并没有生效
+      // （例如用户在 univer-office 里关掉了 skills）。此时必须激活，否则能力被藏没。
+      if (state.activated !== true && cfg.gateFacade === true) {
+        const headerNames = requestHeaderToolNames(state.agent);
+        if (headerNames.some((toolName) => TOOL_PREFIX.test(toolName))) {
+          state.activated = true;
+          if (cfg.diag) diag('activated-by-header', { label });
+        }
+      }
       const hidden = discovered.filter((name) => !state.denied.has(name));
       if (hidden.length === 0) {
         // 正常竞态：univer 工具还没注册（或已全部收窄）。等下一次 `tools/change`。
@@ -188,6 +213,8 @@ function install(ctx, config) {
           state.facade = createFacade({
             config: cfg,
             resolveTool: (toolName) => safeGet(tools, toolName),
+            // 传函数而不是快照：装配竞态下工具是分多次注册的，后到的参数也要算数。
+            capabilities: () => state.capabilities,
             memo: createMemo(),
             log,
             imageLimit: () => {
@@ -198,9 +225,15 @@ function install(ctx, config) {
               }
             },
           });
+          facades.push(state.facade);
         }
         try {
-          state.releaseFacade = tools.register(state.facade.definition);
+          // 门控用注册期的 `when` 表达：工具一直注册着，但**技能加载之前不声明**。
+          // 这比「激活后再注册」更稳：不改变注册表，也就不会在会话中途改工具表。
+          const registration = cfg.gateFacade === true
+            ? { when: () => state.activated === true }
+            : {};
+          state.releaseFacade = tools.register(state.facade.definition, registration);
           state.facadeRegistered = true;
         } catch (error) {
           warn(`scope ${label}: facade registration failed (${error?.message ?? error}); leaving the original tools visible`);
@@ -225,7 +258,6 @@ function install(ctx, config) {
       for (const name of hidden) state.denied.add(name);
       if (cfg.diag) diag('restricted', { label, added: hidden, total: state.denied.size });
       totals.hiddenTools += hidden.length;
-      sawUniverTool = true;
       log(`collapsed ${hidden.length} tool(s) into "${cfg.facadeName}"`, { scope: label, total: state.denied.size });
     } finally {
       state.busy = false;
@@ -254,6 +286,99 @@ function install(ctx, config) {
     }
   }
 
+  /**
+   * agent id → 该作用域的安装状态。
+   *
+   * 用 **id** 而不是对象身份做键：事件里的 `exec.agent` 与 `agent/created` 拿到的是
+   * 不是同一个对象，取决于宿主怎么转发；而 id 是稳定的。agent 销毁时清掉条目。
+   */
+  const scopeStates = new Map();
+
+  /**
+   * 激活某个作用域的门面（幂等）。
+   *
+   * @param {object|undefined} state - 该作用域的安装状态。
+   * @param {string} source - 触发信号（写进诊断，排障时能区分「工具调用」与「斜杠调用」）。
+   * @returns {void}
+   */
+  const activate = (state, source) => {
+    if (state === undefined || state === null || state.activated === true) return;
+    state.activated = true;
+    if (cfg.diag) diag('activated', { label: state.label, source });
+    // 正常路径上门面在装配时就注册好了（`when` 让它暂时不可见）；这里补一次，
+    // 覆盖「激活发生在 univer 工具注册之前」的竞态。
+    if (state.facadeRegistered !== true && state.scoped !== undefined) {
+      attempt(state.scoped, state.label, state);
+    }
+  };
+
+  /**
+   * 按 agent 或 session 找到对应的安装状态。
+   *
+   * 两种键都认：agent 事件给的是 agent 对象，session 事件给的是 session 对象；
+   * 在 DSH 里 agent.id 通常就是 session.id，但两者都查一遍更稳。
+   *
+   * @param {object|undefined} agent - agent 实例。
+   * @param {object|undefined} session - session 实例。
+   * @returns {object|undefined} 安装状态。
+   */
+  const stateFor = (agent, session) => {
+    if (agent !== undefined && agent !== null) {
+      const byId = scopeStates.get(String(agent.id ?? ''));
+      if (byId !== undefined) return byId;
+      for (const state of scopeStates.values()) if (state.agent === agent) return state;
+    }
+    if (session !== undefined && session !== null) {
+      const bySessionId = scopeStates.get(String(session.id ?? ''));
+      if (bySessionId !== undefined) return bySessionId;
+      for (const state of scopeStates.values()) if (state.agent?.session === session) return state;
+    }
+    return undefined;
+  };
+
+  /**
+   * 技能激活：**在根上**同时监听两个信号。
+   *
+   * 1. `tools/result`：模型主动调 `skill` 工具加载 univer/office 技能；
+   * 2. `session/event`：用户直接用斜杠命令（`/univer`、`/univer-sheet`）加载技能——
+   *    这条路**不经过** skill 工具，只监听 ① 会让门面永远不出现。
+   *
+   * 上游 `univer-office` 的 activationGate 正是两条都监听；门面必须与它看到
+   * **同一个事实**，否则会出现「插件已披露工具、门面却还藏着」的窗口
+   * （那种窗口里模型一个可用工具都看不到）。
+   */
+  if (typeof ctx.on === 'function') {
+    try {
+      ctx.on('tools/result', (exec, result) => {
+        try {
+          if (result?.isError === true || exec?.name !== 'skill') return;
+          const skill = exec?.arguments?.name;
+          if (typeof skill !== 'string' || ACTIVATION_SKILL.test(skill) !== true) return;
+          activate(stateFor(exec.agent), `skill-tool:${skill}`);
+        } catch (error) {
+          warn(`activation listener failed: ${error?.message ?? error}`);
+        }
+      });
+    } catch (error) {
+      warn(`activation listener skipped: ${error?.message ?? error}`);
+    }
+    try {
+      ctx.on('session/event', (session, event) => {
+        try {
+          if (event?.type !== 'user/message') return;
+          const source = event?.data?.source;
+          if (source?.kind !== 'skill-invocation') return;
+          if (typeof source.name !== 'string' || ACTIVATION_SKILL.test(source.name) !== true) return;
+          activate(stateFor(undefined, session), `skill-invocation:${source.name}`);
+        } catch (error) {
+          warn(`slash-activation listener failed: ${error?.message ?? error}`);
+        }
+      });
+    } catch (error) {
+      warn(`slash-activation listener skipped: ${error?.message ?? error}`);
+    }
+  }
+
   const installForAgent = (agent) => {
     if (agent === null || typeof agent !== 'object') return;
     if (wired.has(agent)) return;
@@ -265,7 +390,27 @@ function install(ctx, config) {
       if (cfg.diag) diag('inject-call', { label });
       agentCtx.inject(['tools'], (scoped) => {
         if (cfg.diag) diag('inject-fired', { label, hasScoped: scoped !== undefined && scoped !== null, scopeKeyType: typeof scoped?.tools });
-        const state = { busy: false, compaction: false, facade: undefined, facadeRegistered: false, releaseFacade: undefined, denied: new Set(), waited: false };
+        const headerNames = requestHeaderToolNames(agent);
+        const state = {
+          agent,
+          scoped,
+          label,
+          busy: false,
+          compaction: false,
+          facade: undefined,
+          facadeRegistered: false,
+          releaseFacade: undefined,
+          denied: new Set(),
+          waited: false,
+          capabilities: undefined,
+          capabilitiesSignature: '',
+          // 门控：跟随 `dsh-univer-office` 的 activationGate——技能没加载，门面不声明。
+          // 例外：上一次请求的工具表里已经出现过 univer 工具或门面（说明门控没开、
+          // 或者这是一个已经激活过的会话），那就必须立刻可见，否则等于把能力藏没了。
+          activated: cfg.gateFacade !== true
+            || headerNames.includes(cfg.facadeName)
+            || headerNames.some((toolName) => TOOL_PREFIX.test(toolName)),
+        };
         try {
           attempt(scoped, label, state);
         } catch (error) {
@@ -273,6 +418,7 @@ function install(ctx, config) {
         }
         // 条目常驻：univer-office 的 14 个工具是分多次注册的，每一次都可能带出新的名字。
         // 扫描一张几十项的表，代价可以忽略；漏掉一个工具则会白占 schema，代价大得多。
+        scopeStates.set(String(agent.id ?? label), state);
         if (cfg.collapseTools) {
           pending.push({ scoped, label, state });
           scheduleRetry();
@@ -280,6 +426,14 @@ function install(ctx, config) {
       });
     } catch (error) {
       warn(`scope ${label}: inject failed: ${error?.message ?? error}`);
+    }
+    // agent 销毁时清掉状态表；`wired` 是 WeakSet 会自己回收，这张 Map 不会。
+    try {
+      agentCtx.on?.('agent/disposed', () => {
+        scopeStates.delete(String(agent.id ?? label));
+      });
+    } catch (error) {
+      warn(`scope ${label}: disposal listener skipped: ${error?.message ?? error}`);
     }
   };
 
@@ -325,25 +479,6 @@ function install(ctx, config) {
     warn(`back-fill failed: ${error?.message ?? error}`);
   }
 
-  // 启动自检：等不到任何 univer_* 工具时，唯一有价值的动作是说清楚「为什么」。
-  // 上游没挂载的典型原因是 DSH 版本门把它判成 incompatible-version（bundle 的 rows 为空），
-  // 此时本插件不会报错、门面也不存在，模型端看起来就像「插件没装」。
-  if (cfg.collapseTools) {
-    try {
-      const probe = setTimeout(() => {
-        if (sawUniverTool) return;
-        warn(
-          'no univer_* tool showed up; dsh-univer-office is probably disabled or refused by the DSH version gate '
-            + '(check list_bundles for error.code "incompatible-version"). The facade stays inactive until it loads.',
-        );
-      }, 3000);
-      probe?.unref?.();
-      ctx.effect(() => () => clearTimeout(probe), 'univer-turbo.office-probe');
-    } catch {
-      // 自检失败不能影响插件本体。
-    }
-  }
-
   // ── 可选功能：一律排在关键路径之后 ──────────────────────────────────────────
   //
   // 这里曾经出过一次静默故障：成本提示在 try 之外访问了未注入的 `systemPrompt`，
@@ -374,7 +509,12 @@ function install(ctx, config) {
 
   /** 只读统计面：供测试与诊断读取；不注册服务、不产生任何 token。 */
   try {
-    ctx.univerTurboStats = { snapshot: () => ({ ...totals }) };
+    ctx.univerTurboStats = {
+      snapshot: () => ({
+        ...totals,
+        facades: facades.map((facade) => ({ ...(facade?.stats ?? {}) })),
+      }),
+    };
   } catch {
     // 某些 context 形状拒绝写入自定义属性：统计不是必需品，忽略。
   }
@@ -409,6 +549,30 @@ function discoverUniverTools(tools) {
     if (safeGet(tools, known) !== undefined) names.add(known);
   }
   return [...names].sort();
+}
+
+/**
+ * 上一次请求里实际声明给模型的工具名。
+ *
+ * 这是判断「门控到底有没有生效」的唯一可靠信号：`when` 为假的工具在注册表里
+ * 看得见，但不会出现在请求头里；能出现在请求头里，就说明门控没开。
+ *
+ * @param {object|undefined} agent - agent 实例。
+ * @returns {string[]} 工具名（拿不到时为空数组）。
+ */
+function requestHeaderToolNames(agent) {
+  try {
+    const tools = agent?.session?.requestHeader?.()?.tools;
+    if (!Array.isArray(tools)) return [];
+    const names = [];
+    for (const entry of tools) {
+      if (typeof entry === 'string') names.push(entry);
+      else if (typeof entry?.name === 'string') names.push(entry.name);
+    }
+    return names;
+  } catch {
+    return [];
+  }
 }
 
 /** 安全地按全局视角取一个工具定义。 */
