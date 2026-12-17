@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-16T06:11:57.912Z",
+  "generatedAt": "2026-12-17T07:25:19.916Z",
   "dsh": {
-    "version": "0.3.0-rc.2"
+    "version": "0.3.0-rc.3"
   },
   "policy": "only-enabled（未启用的插件一个字节都不入档）",
   "profile": {
@@ -34,7 +34,7 @@
   "plugins": [
     {
       "name": "@alanzhao/dsh-memory-lite",
-      "version": "2.1.0",
+      "version": "2.2.0",
       "kind": "local",
       "path": "plugins/local/alanzhao__dsh-memory-lite/",
       "files": 89
@@ -55,11 +55,11 @@
     },
     {
       "name": "dsh-context",
-      "version": "0.94.0",
+      "version": "0.96.0",
       "kind": "registry",
-      "path": "plugins/registry/dsh-context-0.94.0.tgz",
-      "bytes": 482144,
-      "sha256": "4ecbb8285ac129baef0522e01be384fb5ff86abc030f05150d10d527e4aacb91"
+      "path": "plugins/registry/dsh-context-0.96.0.tgz",
+      "bytes": 486953,
+      "sha256": "e08d7cdbfb61b162eca7f88e6a063b82b08c23d7b08530e23058bb0c1d6b2a41"
     },
     {
       "name": "dsh-cookie-guard",
@@ -151,17 +151,11 @@
     },
     {
       "name": "dsh-univer-office",
-      "version": "0.7.0-dsh030.1",
-      "kind": "fork",
-      "upstream": "0.7.0",
-      "base": "plugins/registry/dsh-univer-office-0.7.0.tgz",
-      "overlay": "plugins/forks/dsh-univer-office/package.json",
-      "recipe": [
-        "解包 base 归档",
-        "用 overlay 覆盖 package.json",
-        "在 fork 目录里 pnpm install --prod",
-        "plugin_manager install_bundle target=<fork 目录>"
-      ]
+      "version": "0.8.1",
+      "kind": "registry",
+      "path": "plugins/registry/dsh-univer-office-0.8.1.tgz",
+      "bytes": 40298164,
+      "sha256": "515b2e301d2472c9937e9451b3404aa3c6190fed43afe677122387119e83977a"
     },
     {
       "name": "dsh-univer-turbo",
@@ -179,11 +173,11 @@
     },
     {
       "name": "dsh-whale-widget",
-      "version": "0.4.2",
+      "version": "0.4.3",
       "kind": "registry",
-      "path": "plugins/registry/dsh-whale-widget-0.4.2.tgz",
-      "bytes": 5706702,
-      "sha256": "2368de8192c4ba28682a6344f78ace11cb41bac397c13981e36dfca49c0ebc78"
+      "path": "plugins/registry/dsh-whale-widget-0.4.3.tgz",
+      "bytes": 5709062,
+      "sha256": "c5bf43110577a5143dc521d33099e40951c52928fef7e0b53137ad44a87cf89b"
     }
   ],
   "skippedCount": 3

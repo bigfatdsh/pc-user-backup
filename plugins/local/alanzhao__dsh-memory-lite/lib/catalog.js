@@ -130,10 +130,14 @@ export function isCurrentCatalogText(text, options) {
         || text === catalogText(renderCatalogUpdate(options));
 }
 /** Latest catalog message this session published, plus its text while still on the visible surface. */
-export function catalogHistory(agent) {
+export async function catalogHistory(agent) {
     const visible = new Set(agent.session.surface.nodes);
     const sessionAny = agent.session;
-    const events = sessionAny.snapshotEvents !== undefined ? sessionAny.snapshotEvents() : (sessionAny.events ?? []);
+    const events = sessionAny.readEvents !== undefined
+        ? await sessionAny.readEvents()
+        : sessionAny.snapshotEvents !== undefined
+            ? sessionAny.snapshotEvents()
+            : (sessionAny.events ?? []);
     for (let index = events.length - 1; index >= 0; index -= 1) {
         const event = events[index];
         if (event.type !== 'user/message')

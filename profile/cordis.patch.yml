@@ -150,3 +150,12 @@
     newFilePreview: true
 
 # <<< windows-edition
+
+# ── DSH 0.3.0-rc.3 适配：原生电脑操作保持关闭 ─────────────────────────────────
+# rc.3 起 ui-cua.enabled 默认 true（rc.2 默认 false）。本机 GUI 自动化走 dsh-orb 的
+# computer-use 预设，不用原生 cua 工具；显式关闭以保持 rc.2 时代的原行为，同时避免
+# rc.3 原生 CUA 默认注册的内置 computer-use skill（offerSkill 默认 true）覆盖
+# 用户/自定义目录的同名 skill。想用原生电脑操作：改成 true 或删掉本条。
+- id: ui-cua
+  config:
+    enabled: false

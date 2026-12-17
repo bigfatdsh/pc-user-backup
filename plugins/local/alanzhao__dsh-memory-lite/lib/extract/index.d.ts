@@ -28,13 +28,18 @@ export interface ExtractionSessionLike {
     readonly id: string;
     readonly header: {
         readonly cwd?: string;
-        readonly origin?: 'subagent';
+        readonly origin?: string;
     };
     readonly events?: readonly {
         readonly type: string;
         readonly seq: number;
         readonly data: unknown;
     }[];
+    readEvents?(fromSeq?: number, toSeqExclusive?: number): Promise<readonly {
+        readonly type: string;
+        readonly seq: number;
+        readonly data: unknown;
+    }[]>;
     snapshotEvents?(fromSeq?: number, toSeqExclusive?: number): readonly {
         readonly type: string;
         readonly seq: number;

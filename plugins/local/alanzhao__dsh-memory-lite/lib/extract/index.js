@@ -23,7 +23,9 @@ const DIGEST_MAX_TOKENS = 100;
 const MAX_KEYWORDS = 8;
 const MAX_GREP_HITS = 8;
 const EXTRACTION_MAX_TOKENS = 32768;
-function sessionEvents(session) {
+async function sessionEvents(session) {
+    if (session.readEvents !== undefined)
+        return await session.readEvents();
     if (session.snapshotEvents !== undefined)
         return session.snapshotEvents();
     return session.events ?? [];
@@ -141,7 +143,7 @@ export async function extractOnce(session, state, ctx, deps, signal, tracker) {
         if (raw !== undefined)
             state.checkpoint = parseCheckpoint(raw);
     }
-    const events = sessionEvents(session);
+    const events = await sessionEvents(session);
     let maxSeq = 0;
     for (const event of events) {
         if (event.seq > maxSeq)
