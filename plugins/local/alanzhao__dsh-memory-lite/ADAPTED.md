@@ -1,8 +1,14 @@
 # 本地适配说明（@alanzhao/dsh-memory-lite）
 
-## Current：纯上游 2.1.0，无本地代码改动
+## Current：纯上游 2.2.0，无本地代码改动
 
-本目录现在与 npm `@alanzhao/dsh-memory-lite@2.1.0` 的发布内容**逐字节一致**。
+本目录现在与 npm `@alanzhao/dsh-memory-lite@2.2.0` 的发布内容**逐字节一致**（本文件除外）。
+
+2026-12-17 从 2.1.0 升级：解包 npm 2.2.0 tarball（sha512 与 registry integrity 核对一致）
+整体覆盖，未手工改 lib。2.2.0 要点：5 个记忆工具声明 `host: 'independent'` 并修复
+PTC 工具根（`run_code`）/执行宿主包装下 L0 目录与宪章注入被静默跳过的问题；
+`private/` 隐私门控改为当步立即生效。`engines.dsh = ">=0.1.2-rc.1"`，
+在 DSH 0.3.0-rc.3 上声明兼容（上游对 0.3.0-rc.1 实测 191/191 通过）。
 
 ## 为什么之前是 fork，现在不是
 

@@ -5,7 +5,7 @@
     "@alanzhao/dsh-memory-lite": "link:C:/Users/86133/.dsh/profiles/desktop/vendor/dsh-memory-lite",
     "@local/dsh-task-progress": "link:C:/Users/86133/.dsh/profiles/desktop/vendor/dsh-task-progress",
     "dsh-computer-use-turbo": "link:C:/Users/86133/.dsh/profiles/desktop/vendor/dsh-computer-use-turbo",
-    "dsh-context": "0.94.0",
+    "dsh-context": "0.96.0",
     "dsh-cookie-guard": "link:C:/Users/86133/.dsh/profiles/desktop/vendor/dsh-cookie-guard",
     "dsh-custom-skill": "link:C:/Users/86133/.dsh/src/dsh-custom-skill",
     "dsh-exec-optimizer": "link:C:/Users/86133/.dsh/profiles/desktop/vendor/dsh-exec-optimizer",
@@ -14,10 +14,10 @@
     "dsh-pet-bibo-voice": "link:C:/Users/86133/.dsh/profiles/desktop/vendor/dsh-pet-bibo-voice",
     "dsh-session-cost": "link:C:/Users/86133/.dsh/profiles/desktop/vendor/dsh-session-cost",
     "dsh-tool-token-optimizer": "link:C:/Users/86133/.dsh/profiles/desktop/vendor/dsh-tool-token-optimizer",
-    "dsh-univer-office": "link:C:/Users/86133/.dsh/src/dsh-univer-office",
+    "dsh-univer-office": "0.8.1",
     "dsh-univer-turbo": "link:C:/Users/86133/.dsh/src/dsh-univer-turbo",
     "dsh-verify-gate": "link:C:/Users/86133/.dsh/profiles/desktop/vendor/dsh-verify-gate",
-    "dsh-whale-widget": "0.4.2"
+    "dsh-whale-widget": "0.4.3"
   },
   "dsh": {
     "profile": {

@@ -9,6 +9,7 @@ import { assertNotSubagent, trustForExec } from '../tool-utils.js';
 export function applyForgetMemoryTool(ctx, deps) {
     ctx.tools.register(defineTool({
         name: 'forget_memory',
+        host: 'independent',
         description: 'Delete one memory. The file moves to the memory trash and its index entry is removed; this cannot be undone by the model.',
         parameters: {
             path: { type: 'string', required: true, description: 'Memory file path from the catalog, e.g. infra/cpa.md.' },

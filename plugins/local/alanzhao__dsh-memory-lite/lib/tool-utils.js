@@ -9,8 +9,10 @@ export function assertNotSubagent(exec) {
         throw new Error('memory tools are not available to subagent sessions');
     }
 }
-/** Resolve the effective LLM provider for a session (session header first, else live default model). */
-export function providerForSession(session, deps) {
+/** Resolve the effective LLM provider for a session (preferredProvider first, then session header, else live default model). */
+export function providerForSession(session, deps, preferredProvider) {
+    if (typeof preferredProvider === 'string' && preferredProvider.trim() !== '')
+        return preferredProvider.trim();
     const fromSession = session?.requestHeader?.()?.config?.provider;
     if (typeof fromSession === 'string' && fromSession.trim() !== '')
         return fromSession.trim();
@@ -20,18 +22,24 @@ export function providerForSession(session, deps) {
     return undefined;
 }
 /** Evaluate the trust boundary for a session (optionally including extra provider IDs such as extraction LLM). */
-export function trustForSession(session, deps, extraProviders = []) {
+export function trustForSession(session, deps, extraProviders = [], preferredProvider) {
     const config = deps.config();
     return evaluateTrust({
         cwd: session?.header?.cwd,
-        provider: providerForSession(session, deps),
+        provider: providerForSession(session, deps, preferredProvider),
         extraProviders,
         privacy: config.privacy,
     });
 }
-/** Evaluate the trust boundary for a tool execution. */
+/** Evaluate the trust boundary for a tool execution (covers both current request provider and next-step selected provider). */
 export function trustForExec(exec, deps) {
-    return trustForSession(exec.agent?.session, deps);
+    const session = exec.agent?.session;
+    const currentProvider = session?.requestHeader?.()?.config?.provider;
+    const nextProvider = exec.agent?.model?.current?.()?.provider;
+    const preferredProvider = typeof currentProvider === 'string' && currentProvider.trim() !== ''
+        ? currentProvider
+        : nextProvider;
+    return trustForSession(session, deps, [nextProvider], preferredProvider);
 }
 /** Current session cwd for a tool execution, if any. */
 export function cwdForExec(exec) {
