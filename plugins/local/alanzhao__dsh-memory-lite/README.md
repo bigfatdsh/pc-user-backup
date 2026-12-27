@@ -2,100 +2,179 @@
 
 [English](README.en.md) | 简体中文
 
-**给你的 dsh agent 一份跨会话的长期记忆。** 纯 Markdown 文件、零依赖：会话里的偏好、决策、约束会被记下来，重启、升级、换 profile 之后依然在。
+**给你的 DeepSeek Harness（dsh）agent 一份跨会话的长期记忆。** 记忆是本机上的普通 Markdown 文件：能自动记、能手动改，积多了还能一键整理。
 
-> dsh 的每个会话都是白纸开局 —— 转录落盘是为了审计，模型再也看不到它。这个插件补上那一层：一条常驻的记忆目录 + 5 个记忆工具 + 后台自动提取。
+dsh 的每个会话都从空白开始。装上这个插件后，你的偏好、决策和约束会保存下来，新会话开始时自动带上目录，需要细节时模型再去读正文。
+
+- **自动记**：后台从对话里提取值得长期保留的内容，也可以直接说「记住：……」
+- **看得见、改得了**：在设置页浏览、搜索、编辑每一篇记忆
+- **一键整理**：精简、合并、处理冲突和过时内容，逐项确认后才写入，可回滚
+- **隐私边界**：敏感内容放在 `private/`，指定的模型或目录看不到
 
 <p align="center">
-  <img src="docs/preview/header-indicator.png" alt="会话标题栏里的 memory-lite 指示器" height="44">
+  <img src="docs/preview/vault-list.png" alt="设置页的记忆库：按主题分组的记忆文件列表" width="620">
 </p>
 
-## 快速开始（3 步）
+## 快速开始
 
 ```sh
-# 1. 安装（= 在 profile 里 pnpm add，并自动把包加进 dsh.profile.bundles）
-dsh plugin --profile web add @alanzhao/dsh-memory-lite
-
-# 2. 重启 dsh（宿主插件与浏览器半边都在启动时加载）
-
-# 3. 验证：见下面三条
+dsh plugin --profile web add @alanzhao/dsh-memory-lite   # 换成你自己的 profile 名
+# 然后重启 dsh
 ```
 
-装好后你应该看到：
+装好后检查三处：
 
-- 会话标题栏出现 `memory-lite` 胶囊：**绿点** = 最近一次提取正常，灰 = 提取关闭，红 = 最近一次提取失败
-- **设置 → memory-lite** 出现完整配置页（下图）
-- 对模型说「记住：我用 pnpm 作为包管理器」，它会调用 `remember`，文件落到 `~/.agent-memory/peers/<peer>/memories/preferences/`（首次使用会自动建目录）
+1. 会话标题栏出现 <img src="docs/preview/header-indicator.png" alt="memory-lite 指示器" height="20"> ：绿点 = 最近一次提取正常，灰 = 提取关闭，红 = 最近一次提取失败
+2. **设置 → memory-lite** 能打开
+3. 对模型说「记住：我用 pnpm 作为包管理器」，`~/.agent-memory/memories/preferences/` 下会多出一个文件
 
-兼容性：**dsh ≥ 0.1.5**（首发支持 dsh 0.2.1-rc.2 规范与 engines 约束，原生兼容 Working Directory 解耦与 Subagent 托管 Activation 隔离机制；双轨适配 0.1.7+ SettingsForms/configForms，向后兼容 0.1.5），Node ≥ 22。
+需要 Node ≥ 22、dsh ≥ 0.1.5，已在 dsh 0.3.0-rc.4 桌面版上使用。「整理记忆」需要较新的 dsh，旧版没有所需接口时会自动隐藏，其他功能不受影响。
+
+## 日常使用
+
+### 记住和查找
+
+| 你说 | 模型调用 |
+|---|---|
+| 「记住：……」 | `remember` 新建或追加 |
+| 「之前关于 X 是怎么定的？」 | `search_memory` / `read_memory` |
+| 「这条过时了，改成……」 | `update_memory`，旧版本自动存快照 |
+| 「忘掉这条」 | `forget_memory`，移到 `.trash/`，不是彻底删除 |
+
+不说也可以：后台提取会在新消息累积到一定数量或会话空闲时运行，判断有没有值得记的内容，大多数时候的结论是「跳过」。
+
+### 浏览和编辑
+
+打开 **设置 → memory-lite → 记忆库**（上图）：
+
+- 按路径或摘要搜索，按主题筛选
+- 点开一篇可看 Markdown 预览或原文，也可以编辑正文和它在目录里的一句话摘要
+- `AGENTS.md`（全局宪章，注入每个会话）可以编辑；`_index.md`（记忆目录）只读
+- 编辑期间文件被后台改过，保存时会提示冲突，由你选择重新加载或覆盖；旧版本都会保留在 `.history/`
 
 <p align="center">
-  <img src="docs/preview/settings-extraction.png" alt="设置 → memory-lite：提取模式与触发方式" width="560">
+  <img src="docs/preview/vault-edit.png" alt="编辑一篇记忆：目录摘要和 Markdown 正文" width="620">
 </p>
 
-## 功能
+这里是给你本人用的，所以会显示 `private/`，不受下面的隐私屏蔽影响。投屏时请注意。目前不支持在此新建、删除或重命名。
 
-| 能力 | 说明 |
-|---|---|
-| 显式记忆（5 个工具） | `read_memory` / `search_memory` / `remember` / `update_memory` / `forget_memory`；`update` 把旧内容归档进 `## History`，`forget` 是软删除（进 `.trash/`）；`remember` / `update_memory` 新增**必填**参数 `summary`（一句话目录摘要，或 `"keep"`），见下文「目录摘要一致性」 |
-| L0 目录注入 | 每个会话注入一条常驻的记忆目录消息（`_index.md` 渲染）；目录变化、或压缩把它挤出可见面时自动重发 |
-| 隐式提取 | 后台把新增对话窗口喂给模型，产出 create / merge / update / skip 决策，带去重检索与解析失败重试；落到已有文件前会再让模型对照该文件的编号行做一次「对账」（replace / delete / insert / noop），而不是盲目追加 |
-| 跨 peer 共享 | 把别的 peer 的记忆以只读方式挂到 `shared/<name>/` 下 |
-| 头部指示器 | 标题栏胶囊 + 三色点，每 10 秒轮询一次运行状态 |
-| peer 隔离 | peer 名由会话 cwd 推导（目录名 + 短哈希），无 cwd 的会话落到 `defaultPeer` |
+### 一键整理
+
+记忆会越积越多，也会过时。点记忆库里的 **整理记忆**，或在任意会话里说「整理记忆」：
+
+1. **打开新会话**：指令已经填好，选个模型发送即可。整理质量主要取决于模型，建议选强一些的。
+2. **扫描和核实**：找出过大、有重复行、带「待确认 / TODO」字样或索引异常的文件，默认最多 10 个。模型逐篇阅读、核实，每篇存成一份草稿，此时记忆不变。
+3. **逐项确认**：先在会话里挑选，再逐张看确认卡。一个提案一张，写明改了什么、依据是什么、哪些网址、路径、版本号会消失。每张可以选「写入」「跳过」，或直接填修改意见。
+4. **不满意就回滚**：说「回滚上次整理」。写入前会整批备份，保留最近 10 批。
 
 <p align="center">
-  <img src="docs/preview/settings-model.png" alt="设置 → memory-lite：计入窗口的消息类型、提取模型、推理强度" width="560">
+  <img src="docs/preview/organize-card.png" alt="确认卡：改动、依据、不再保留的信息和写入后的全文路径" width="620">
 </p>
 
-## 它会花多少钱
+卡片内容较长时，向下滚动可以看到「跳过」和填写意见的输入框。
 
-| 时机 | 成本 |
-|---|---|
-| 每一步 | 5 个工具 schema 注入（约 300–800 tokens） |
-| 每个会话 | L0 目录一条常驻消息，默认上限 1200 tokens；命中 KV cache 后增量接近 0 |
-| 每次显式 remember | 一次工具调用；索引重建不花 LLM |
-| 每次隐式提取 | **1 次 LLM 调用**（解析失败重试时 2 次）；若模型没给出摘要判定且正文确实变了，**再加 1 次轻量「重摘要」调用**；用你的默认模型或指定模型 |
+几点保证：没有你在卡片上同意，不会写入；提案之后又变过的文件会跳过；整理后又有新改动的文件，回滚时不会覆盖；`AGENTS.md` 只报告冲突，不修改。
 
-默认触发条件：新增 50 条会话消息（`windowTurns`）或空闲 30 分钟（`idleTimeoutMin`）；回合边界与落盘触发默认关闭。
+模型说某条「过时」或「与实际不符」时必须附依据，但依据对不对仍要你在卡片上判断。整理过的会话不再参与后台提取，建议用单独的会话来做。
 
-> **建议**：提取是结构化 JSON 任务，不需要推理。把「推理强度」设为 **off** —— 否则模型可能把输出预算全花在思考上（表现为每次跑两次、耗时 20–80 秒）。
+核实范围和你自己的规则可以在设置里写：
 
-## 配置
+<p align="center">
+  <img src="docs/preview/settings-organize.png" alt="整理记忆的设置：核实范围和补充说明" width="520">
+</p>
 
-全部在 **设置 → memory-lite** 里改，存到 `~/.dsh/settings.yaml` 的 `dsh-memory-lite:` 段。多数字段**保存即生效**；`root` 与 `sharing.*` 需要重启。
+「核实范围」是给模型的指令，不是权限隔离。补充说明只存在本机配置里，不要填写密码或密钥。
+
+## 设置
+
+都在 **设置 → memory-lite**，保存后立即生效，只有「记忆根目录」需要重启。
+
+<p align="center">
+  <img src="docs/preview/settings-extraction.png" alt="设置 → memory-lite：提取模式与触发方式" width="620">
+</p>
+
+多数人只需要看这几项：
+
+| 设置 | 默认 | 建议 |
+|---|---|---|
+| 提取模式 | `incremental` | 只想手动记就选 `explicit_only` |
+| 提取模型 | 跟随全局默认 | 换成便宜的小模型可以省钱 |
+| 推理强度 | 跟随全局默认 | 提取不太需要推理，**建议选低档或 off**，否则更慢也更贵 |
+| 回合边界触发 / 会话落盘触发 | 开 | 想省调用就关掉，只留消息数和空闲触发 |
+| 一键隐藏隐私记忆 | 关 | 投屏或演示前打开，模型看不到 `private/` |
+
+<details>
+<summary><b>设置页的全部字段</b></summary>
 
 | 分组 | 字段 | 说明 |
 |---|---|---|
-| 提取 | 提取模式 | `incremental`（默认，隐式提取开）/ `explicit_only` / `off` |
-| 触发方式 | 窗口触发（消息数） | 新增消息数 ≥ 此值触发一次；默认 50；0 = 每条消息触发（不是禁用） |
-| | 空闲兜底（分钟） | 空闲 N 分钟后提取剩余窗口；默认 30 |
-| | 回合边界触发 / 会话落盘触发 | 默认关闭（成本更高） |
-| | 回合边界最小消息数 / 回合防抖（毫秒） | 上面两个触发器的门槛 |
-| 提取内容 | 单次消息上限 | 一次喂给模型的最大消息数；默认 20 |
-| | 计入窗口的消息类型 | 默认 用户 + 助手；工具结果原文默认排除（只增成本与噪声）；三项全不勾 = 用默认 |
-| | 工具结果截断（字节） | 仅勾选「工具结果原文」时生效 |
-| | 携带会话摘要 / 去重检索 | 默认都开 |
-| 提取模型 | 提取模型 | 默认跟随全局默认模型（活值）；也可固定到某个 provider/model |
-| | 推理强度 | 按所选模型声明的强度读取；**建议 off** |
-| 可靠性 | 解析失败重试 | JSON 解析失败时一次廉价 repair 调用（默认开） |
-| 对账 | `extraction.reconcile` | merge / update 落到已有文件前，把该文件 Current 的编号行给模型，让它输出行级编辑或 noop；失败自动退回追加。默认开，每次 merge / update 多一次调用 |
-| | `extraction.reconcileMaxBytes` | 展示给对账调用的 Current 字节上限，默认 24576；更大的文件跳过对账、直接追加 |
-| History | `history.maxEntries` / `entryMaxChars` | 每个文件 History 只留最新 N 行（默认 5），每行最多 M 字符（默认 240）。仅在 `cordis.patch.yml` 里配置，**重启生效** |
-| | `history.archiveKeep` | 每次 update / patch 前把整个旧文件存成快照（默认保留最近 5 份，0 = 不存）。**重启生效** |
-| | 审计日志 | 写 `peers/{peer}/sessions/{session-id}.json` 与 `extraction.log` |
-| 目录注入 | 目录 token 上限 | L0 目录近似 token 上限（默认 3500）：低于上限全展开，超出自动切为「preferences + 热主题 + 折叠地图」 |
-| | `index.hotBudgetRatio` | 自适应地图模式下热主题展开的预算比例（默认 `0.7`） |
-| 界面 | 指示器位置 | 标题栏 utilities 槽顺序；保存后刷新页面生效 |
+| 提取 | 提取模式 | `incremental` 自动提取 / `explicit_only` 只手动记 / `off` 关闭提取 |
+| 触发方式 | 窗口触发（消息数） | 新消息达到此数触发一次，默认 50；0 = 每条都触发 |
+| | 空闲兜底（分钟） | 空闲多久后处理剩余消息，默认 30 |
+| | 回合边界触发 / 会话落盘触发 | 默认开 |
+| | 回合边界最小消息数 / 回合防抖 | 上面两项的门槛，默认 5 条 / 30000 毫秒 |
+| 提取内容 | 单次消息上限 | 一次最多交给模型多少条，默认 20 |
+| | 计入窗口的消息类型 | 默认用户 + 助手；工具结果默认不计 |
+| | 工具结果截断 | 勾选工具结果时才生效，默认 2048 字节 |
+| | 携带会话摘要 / 去重检索 | 默认开 |
+| 提取模型 | 提取模型 / 推理强度 | 默认跟随全局默认模型 |
+| 可靠性 | 解析失败重试 / 审计日志 | 默认开 |
+| 整理记忆 | 核实范围 | `off` 只看文本 / `local`（默认）只读检查本机 / `remote` 还可只读查看远程系统 |
+| | 补充说明 | 原样交给整理会话，默认空 |
+| 目录注入 | 目录 token 上限 | 默认 3500；超出后只展开偏好和常用主题，其余折叠 |
 | 存储与隐私 | 记忆根目录 | 默认 `~/.agent-memory`，**重启生效** |
-| | 一键隐藏隐私 (`privacy.hidePrivate`) | 投屏/演示模式：所有会话硬屏蔽 `private/`，保存即生效 |
-| | 隐私命名空间 (`privacy.namespace`) | 敏感记忆顶层目录名（默认 `private`），保存即生效 |
-| | 受限模型/目录 (`privacy.restrictedProviders` / `restrictedPaths`) | 命中公司模型或公司目录时自动硬屏蔽 `private/`（L0 注入、5 个工具、后台提取全链路生效） |
-| | 强制私密目录 (`privacy.privatePaths`) | 可选保险丝：命中目录下写入/提取的记忆自动归入对应 `private/<subtopic>` |
+| | 一键隐藏隐私记忆 / 隐私命名空间 | 默认关 / `private` |
 
-完整 schema 与默认值见 [`src/config.ts`](https://github.com/alanzhao0128/dsh-memory-lite/blob/main/src/config.ts)。
+「并发提取上限」和「指示器位置」是预留字段，目前不起作用。
 
-## 记忆长什么样
+</details>
+
+<details>
+<summary><b>只能写在配置文件里的字段</b></summary>
+
+写在当前 profile 的 `cordis.patch.yml` 中 `memory-lite` 这一行的 `config` 下：
+
+```yaml
+privacy:
+  restrictedProviders: [work-gateway]      # 用这些模型渠道时屏蔽 private/
+  restrictedPaths: ["~/work/**"]           # 在这些目录里工作时屏蔽 private/
+  privatePaths:                            # 在这些目录里记的内容强制归入私密主题
+    - pattern: ~/Documents/health/**
+      topic: private/health
+extraction:
+  reconcile: true            # 写入已有文件前先逐行对照，避免重复和矛盾
+  reconcileMaxBytes: 24576   # 超过此大小就跳过对照，直接追加
+history:
+  maxEntries: 5              # 每个文件保留几行历史记录
+  entryMaxChars: 240
+  archiveKeep: 5             # 每个文件保留几份完整旧版本，0 = 不存
+index:
+  hotBudgetRatio: 0.7        # 目录折叠时，常用主题可占的预算比例
+```
+
+完整定义见 [`src/config.ts`](https://github.com/alanzhao0128/dsh-memory-lite/blob/main/src/config.ts)。
+
+</details>
+
+## 隐私
+
+记忆文件都在本机，但**模型读到的内容会发给你所用的模型服务商**，后台提取也一样。敏感内容放在 `private/<子主题>/`，再按需要屏蔽：
+
+- **一键隐藏**：设置里打开后，所有会话的模型都看不到 `private/`
+- **按渠道或目录屏蔽**：用公司模型或在公司目录里工作时自动生效，见上面的 `restrictedProviders` 和 `restrictedPaths`
+
+屏蔽对目录注入、所有记忆工具、整理和后台提取都有效。它管不到模型用其他工具（比如 shell）直接读取文件。
+
+## 费用
+
+| 时机 | 大约消耗 |
+|---|---|
+| 每个会话 | 一条记忆目录，默认不超过 3500 tokens，之后基本命中缓存 |
+| 每一步 | 工具定义：5 个记忆工具约 300–800 tokens，整理工具约 500 tokens |
+| 每次后台提取 | 通常 1 次模型调用；要写入已有文件时多 1 次，偶尔再加一次重试或摘要更新 |
+| 每次整理 | 相当于一次较长的普通会话 |
+
+## 文件结构
 
 ```
 ~/.agent-memory/
@@ -104,19 +183,21 @@ dsh plugin --profile web add @alanzhao/dsh-memory-lite
 ├── memories/
 │   ├── _index.md                   # 统一 L0 主题索引（生成；可人工编辑）
 │   ├── preferences/                # 永远展开的跨主题硬偏好
-│   ├── infra/  dsh/  g7/  video/   # 按主题组织的公开记忆（1 级目录）
+│   ├── infra/  dev/  work/         # 按主题组织的公开记忆（1 级目录）
 │   └── private/                    # 隐私边界：受限环境物理隐身，个人环境完全互通
 │       ├── health/  insurance/     # 按敏感子主题组织（2 级目录）
-│       └── family/  quant/
+│       └── family/  finance/
 ├── .history/{topic}/{slug}.md/     # update / patch 前的完整旧文件快照
+├── .organize/{batch}/              # 整理批次：草稿、写入前备份、manifest（保留最近 10 批）
 ├── sessions/                       # 统一提取书签 + 审计 + extraction.log
 ├── topic-affinity.json             # 自动学习的 cwd ↔ topic 亲和度（用于大库热展开）
 └── .trash/                         # forget 的软删除（按日期分目录）
 ```
 
-每个记忆文件用 `## Current` / `## History` / `## Related` 三段。更新前会把完整旧文件存进 `.history/` 快照，`## History` 本身只留最新几行一句话记录，不再整段堆旧内容。目录里的摘要描述整个文件，正文每变一次都会有一次显式判定（见下节）。四个分类是给模型的检索路径：preferences（总是相关）、entities（被提到的事实）、events（时间相关）、experiences（任务经验）。
+每个记忆文件分三段：`## Current` 是当前内容，`## History` 是最近几次改动的一句话记录，`## Related` 是相关链接。它们就是普通 Markdown，可以用任何编辑器打开，也可以自己做 Git 备份。
 
-### 目录摘要一致性
+<details>
+<summary><b>目录摘要怎样保持准确</b></summary>
 
 `_index.md` 里每个文件的一行摘要不会再在正文变化后悄悄过时：**每次正文变化，摘要必有一次显式判定**——要么 `keep`（现有摘要仍完全准确），要么给出新文本。分三层保证：
 
@@ -126,92 +207,42 @@ dsh plugin --profile web add @alanzhao/dsh-memory-lite
 
 `⚠stale` 是可见标记，不会静默过时：下一次提取触及该文件时，对账/重摘要提示词会看到它，判定为 `keep` 或重写后标记即被清除；你也可以直接编辑 `_index.md`。本机制保证「每次变化都有一次判定」，不保证判定本身一定正确（模型可能错选 `keep`），所以输出做了可见化。提取日志（`extraction.log`）新增 `summaryResummarized`（重摘要调用次数）与 `summaryStaleMarked`（打标次数），重摘要失败会在 `failed-answers.log` 记 `stage: "summary"`。
 
-## 工作原理（简版）
-
-- **目录注入**：在 `agent/pre-step` 瀑布里把 `_index.md` 渲染成一条带官方 `plugin` + `catalog` 形式的 `user/message`；子代理会话不注入。
-- **提取**：按 `windowTurns` 或空闲触发 → 取窗口内消息 → grep 已有记忆去重 → 一次 LLM 决策 → （落到已有文件时）第二次 LLM「对账」：看着该文件的编号行输出 replace / delete / insert / append 或 noop，行号越界、整行被大幅缩写、一次删太多都会被拒绝并退回追加 → 写文件 → 摘要判定（必要时再来一次重摘要调用）→ 推进每会话书签。**失败不推进书签**，下次触发重试。
-- **安全**：所有文件访问过包含边界（只允许相对路径；`..`、绝对路径、symlink 逃逸在执行层拒绝）。
-- **并发**：所有写入走串行队列 + 原子替换（tmp + rename）。
-
-细节（设计取舍、事故记录、实现偏差）在 [`IMPLEMENTATION.md`](https://github.com/alanzhao0128/dsh-memory-lite/blob/main/IMPLEMENTATION.md)。
+</details>
 
 ## 故障排查
 
 | 现象 | 处理 |
 |---|---|
-| 装完没反应、模型看不到记忆工具 | 必须**重启 dsh**；确认 `dsh plugin --profile web ls` 里有这个包，且 `dsh.profile.bundles` 里也有它 |
-| 标题栏没有 memory-lite 胶囊 | 刷新页面；槽位在标题栏 utilities 区（位置可在设置里调） |
-| 胶囊红点 | 最近一次提取失败：看 `~/.agent-memory/peers/<peer>/sessions/extraction.log` 最后一行的 `note` |
-| 提取从不触发 | 依次检查：提取模式、窗口触发消息数、计入窗口的消息类型、单次消息上限（0 = 不提取） |
-| 日志出现 `no configured model`，或设置页显示「已失效」 | 提取模型指向了已改名/删除的模型，重新选一个 |
-| 提取很慢 / 总是 `parse-error-recovered` | 推理强度太高吃光输出预算：把「推理强度」设为 off |
-| 记忆写到了别的 peer | peer 由会话 cwd 推导；无 cwd 的会话用 `defaultPeer`（设置里可改） |
+| 装完没反应，模型看不到记忆工具 | 重启 dsh；用 `dsh plugin --profile <名称> ls` 确认装在当前 profile 里 |
+| 标题栏没有 memory-lite | 刷新页面 |
+| 红点 | 看 `~/.agent-memory/sessions/extraction.log` 最后一行的 `note` |
+| 从不自动提取 | 依次检查提取模式、窗口触发消息数、消息类型、单次消息上限（0 = 不提取） |
+| 提示 `no configured model` 或「已失效」 | 所选提取模型已改名或删除，重新选一个 |
+| 提取很慢，或总是 `parse-error-recovered` | 把推理强度调低或设为 off |
+| 没有「整理记忆」按钮 | dsh 版本较旧，需要升级 |
+| 目录里出现 `⚠stale` | 正文变了但摘要没确认；在记忆库里改一下摘要，或整理一次 |
+
+## 已知限制
+
+- `forget_memory` 没有确认步骤，误删可从 `.trash/` 找回
+- 记忆库页面不能新建、删除或重命名；超过 256 KiB 的文件只读
+- 提取质量取决于所选模型
+- 提取失败后，要等新消息再次达到触发条件才会重试
+- 没有命令行或 MCP 入口；没有网页界面的 profile 里只有工具和后台提取可用
 
 ## 卸载
 
 ```sh
-dsh plugin --profile web remove @alanzhao/dsh-memory-lite
-# 重启 dsh
+dsh plugin --profile web remove @alanzhao/dsh-memory-lite   # 然后重启 dsh
 ```
 
-记忆文件不会被删：`~/.agent-memory` 留着自己处理（想清空直接删目录）。
+记忆文件不会被删除，仍在 `~/.agent-memory`。
 
-## 已知限制
+## 更多
 
-- `forget_memory` 没有审批门控（模型可以直接软删除）。
-- `## Related` 的自动维护还没做。
-- 没有 CLI / MCP 入口。
-- 浏览器半边（指示器 + 设置页）需要 web profile 的 `connection` 服务；headless profile 下插件照常加载（工具 + 提取可用），只是没有这两个界面。
-- 隐式提取的质量取决于你选的模型；小模型更容易产出需要 repair 的 JSON。
-
-## 变更历史 (Changelog)
-
-### v2.1.0（2026-11-30）
-- **默认全局宪章**：新库首次注入时，若 `<root>/AGENTS.md` 不存在，自动写入一份通用默认版（沟通与灵魂 + 先方案再动手/破坏性红线；模板见 [`docs/AGENTS.default.md`](docs/AGENTS.default.md)）。**绝不覆盖已有文件**；写入后留下 `.charter-seeded` 标记，之后你删除或清空 AGENTS.md 也不会被重新生成。写入失败不影响会话。
-- **Windows 隐私路径匹配修复**：`restrictedPaths` / `privatePaths` 在 Windows 上改为大小写不敏感（盘符与目录名），`\` 与 `/` 等价；不带盘符的模式（如 `/work/G7/**`）匹配任意盘符。此前盘符/大小写与配置不一致会漏匹配，而漏匹配是**失败即放行**（会话被当作不受限）。macOS / Linux 行为不变（仍区分大小写）。`matchPathPattern` 新增可注入的 `platform` 参数。
-- Windows 上写隐私路径建议用带盘符形式（`C:\Users\me\Documents\work\**`）或 `~/...`。
-
-### v2.0.0（2026-11-24）
-- **目录摘要防过时（硬约束）**：正文每变一次，目录摘要必有一次显式判定（`keep` 或新文本）；判定失败留下可见的 `⚠stale` 标记，绝不静默过时。
-- **Breaking — 工具参数**：`remember` 与 `update_memory` 新增**必填**参数 `summary`（一句话目录摘要，或 `"keep"`）。缺失/为空会在写入前报错；`remember` 新建文件时不能传 `keep`。依赖旧参数集的调用方/提示词需要更新。输出新增 `summary: { before?, after, action: 'kept' | 'changed' }` 与 `Index summary:` 渲染行。
-- **隐式提取**：`update` 决策与对账补丁必须带 `summary`（`keep` / 新文本），对账提示词新增「Current catalog summary」段；缺判定时新增一次「重摘要」LLM 调用（`resummarize`），再失败则打 `⚠stale`——缺 summary 永远不会拒绝或回退正文写入。追加路径（merge 无对账 / 对账退回 / create 撞已存在文件）一律重摘要。
-- 新增指标 `summaryResummarized` / `summaryStaleMarked`（`extraction.log`）；重摘要失败记入 `failed-answers.log`（`stage: "summary"`）。
-- 新增 `src/summary.ts`、`MemoryStore.readIndexEntry` / `applySummaryVerdict` / `markIndexStale`（均走串行队列）；`appendCurrent` 现返回「正文是否变化」。
-
-### v1.0.0（2026-11-22）
-- **架构跃迁 — 统一主题库（Unified Topic Vault）**：彻底废除按工作目录哈希切碎的 `peers/` 与 `sharing.mounts` 拼接，改为单一 `~/.agent-memory/memories/<topic>/` 人类可读主题树；跨目录同任务（如文档与代码分处不同目录）与跨主题关联（如保单 ↔ 体检）天然零配置互通。
-- **自适应两档 L0 目录（护 KV Cache）**：可见记忆低于 `index.maxTokens`（默认 `3500`）时全展开零额外跳数；超出上限后自动切为「`preferences/` 必展 + 自动学习 `topic-affinity.json` 热主题展开 + 冷主题 1 行折叠地图」，并通过每会话锁定热主题顺序避免中途打爆 Prompt Cache。
-- **硬信任边界门控（`privacy`）**：引入 `private/<subtopic>` 隐私命名空间，支持 `hidePrivate` 一键投屏屏蔽、`restrictedProviders`（模型通道出口门控）、`restrictedPaths`（公司目录门控）与可选 `privatePaths` 强制归私保险丝，在 L0 注入、全部 5 个工具及后台提取器（含提取模型本身）全链路硬拦截。
-- **工具体验升级**：`read_memory("<topic>/")` 支持直接列出折叠主题清单；`search_memory(query, topic?)` 支持按主题过滤并同时检索文件名、索引摘要与正文；提取日志与书签统一收口到 `~/.agent-memory/sessions/`。
-
-### v0.5.2（2026-11-21）
-- **折叠叠层项目符号**：新写入的行若带叠层标记（`- - x`、`  - * x`、`1. - x`），只保留首个标记（→ `- x` / `  - x` / `1. x`）；`-1` 这类负数、`- 1. 步骤` 不受影响。作用于 merge / create / update 与对账补丁的 insert / append。
-- **丢弃空条目**：只有标记的行（`-`、`- -`、`* `、`1.`）不再写入；此前单独的 `-` 会被补成 `- -`。`lineKey` 同步把这类行视为空。
-- 已存在的嵌套行保持原样，不做自动改写。感谢 #1 的根因分析与 #2 的思路。
-
-### v0.5.1（2026-11-15）
-- **放宽提取输出上限并拦截截断**：`EXTRACTION_MAX_TOKENS` 由 `4096` 提高到 `32768`，避免思考模型与 `reconcile` 阶段在长窗口下耗尽输出配额；同时在 `collectStream` 中将 `finish.kind === 'max-tokens'` 显式按 `llm-error` 抛出，杜绝截断后的半截 JSON 流入容错解析或修复流程。
-
-### v0.5.0（2026-11-13）
-- **不再嵌套项目符号**：已带 `-` / `1.` / `#` / 表格 / 缩进的行保持原样，只给普通行补 `- `；去重改为忽略列表标记后比较。
-- **History 有上限**：只留最新 `history.maxEntries` 行、每行截断；完整旧文件存进 `peers/{peer}/.history/`（不检索、不注入），按 `history.archiveKeep` 保留。
-- **目录摘要稳定**：`create` 要求提取模型给一句话 `summary`；`merge` / `remember` 追加不再覆盖已有摘要；`update` 可选带新摘要。
-- **对账（reconcile）**：merge / update / create 落到已有文件前，多一次 LLM 调用，模型对照该文件的编号行输出行级补丁或 noop；补丁校验失败或调用失败退回追加（update 在对账开启时不再盲目整体替换）。可用 `extraction.reconcile: false` 关闭。
-- 审计与 `extraction.log` 新增结果类型 `patch` / `noop`，对账退回时带 `reconcileFallback` 字段。
-
-### v0.4.1
-- **DSH 0.2.1-rc.2 规范与 engines 对齐**：在 `package.json` 中声明 `"engines": { "dsh": ">=0.1.2-rc.1" }`，契合官方优先识别 `engines.dsh` 的最新兼容性机制。
-- **修复 Volatile 配置二次校验缺陷**：修复了在注入底层 `installSettingsCompat` 时未解包 Volatile Ref 导致的 `ValidationError`。
-- **L0 目录分类优先级固化与防截断**：`renderIndex` 强制按 `preferences -> entities -> experiences -> events` 优先级输出，并将默认 `index.maxTokens` 扩容至 2000，杜绝核心行为准则和资产信息被挤出上下文。
-- **后台提取三重硬门禁（Triple Gate）**：重构 `extractionSystem`，设立排他性负面清单（否决单次排错与临时工具抄录）、30天耐久度法则与激进 Merge 约束，彻底根除过度提取与记忆粉尘化。
-
-## 开发
-
-```sh
-npm install
-npm run build     # tsc -> lib/
-npm test          # node:test + tsx（含真实 Loader 启动冒烟）
-```
+- [变更历史](CHANGELOG.md)
+- [实现细节与设计取舍](https://github.com/alanzhao0128/dsh-memory-lite/blob/main/IMPLEMENTATION.md)
+- 开发：`npm install`、`npm run build`、`npm test`
 
 ## License
 

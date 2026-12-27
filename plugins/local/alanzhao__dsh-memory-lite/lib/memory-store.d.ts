@@ -22,6 +22,85 @@ export declare const MAX_LOG_LINES = 5000;
 export declare const DEFAULT_HISTORY: HistoryConfig;
 /** Directory (beside `memories/`) that holds full pre-change snapshots. */
 export declare const ARCHIVE_DIR = ".history";
+/** Max UTF-8 file size supported by the vault browser/editor (256 KiB). */
+export declare const MAX_VAULT_FILE_BYTES: number;
+/** Max number of memory files returned by a single vault list call. */
+export declare const MAX_VAULT_LIST_FILES = 2000;
+/** Stable error codes returned by vault browse/read/save operations. */
+export type MemoryVaultErrorCode = 'memory/invalid-path' | 'memory/forbidden' | 'memory/not-found' | 'memory/too-large' | 'memory/conflict' | 'memory/invalid-payload' | 'memory/read-only';
+/** Structured error thrown by vault browse/read/save methods and mapped to RPC error results. */
+export declare class MemoryVaultError extends Error {
+    readonly name = "MemoryVaultError";
+    readonly code: MemoryVaultErrorCode;
+    readonly details: Record<string, unknown>;
+    constructor(code: MemoryVaultErrorCode, message: string, details?: Record<string, unknown>);
+}
+export type VaultFileKind = 'memory' | 'charter' | 'index';
+export interface VaultMetaFile {
+    readonly path: 'AGENTS.md' | '_index.md';
+    readonly kind: 'charter' | 'index';
+    readonly sizeBytes: number;
+    readonly mtimeMs: number;
+}
+export interface VaultFileItem {
+    readonly path: string;
+    readonly topic: string;
+    readonly isPrivate: boolean;
+    readonly summary: string;
+    readonly indexed: boolean;
+    readonly stale: boolean;
+    readonly sizeBytes: number;
+    readonly mtimeMs: number;
+}
+export interface VaultListOptions {
+    readonly topic?: string;
+    readonly limit?: number;
+}
+export interface VaultListResult {
+    readonly charter: VaultMetaFile | null;
+    readonly index: VaultMetaFile | null;
+    readonly files: readonly VaultFileItem[];
+    readonly total: number;
+}
+export interface VaultReadResult {
+    readonly path: string;
+    readonly kind: VaultFileKind;
+    readonly content: string;
+    readonly revision: string;
+    readonly mtimeMs: number;
+    readonly sizeBytes: number;
+    readonly editable: boolean;
+    readonly truncated: boolean;
+    readonly topic?: string;
+    readonly isPrivate?: boolean;
+    readonly indexed?: boolean;
+    readonly summary?: string;
+    readonly stale?: boolean;
+    readonly warnings?: readonly string[];
+}
+export interface VaultSaveOptions {
+    readonly content: string;
+    readonly expectedRevision: string;
+    readonly force?: boolean;
+    readonly summary?: SummaryVerdict;
+}
+export interface VaultSaveResult {
+    readonly path: string;
+    readonly revision: string;
+    readonly mtimeMs: number;
+    readonly sizeBytes: number;
+    readonly archived: boolean;
+    readonly summary?: {
+        readonly before?: string;
+        readonly after: string;
+        readonly action: 'kept' | 'changed';
+    };
+    readonly warnings: readonly string[];
+}
+/** Compute the revision token (`sha256:<hex>`) from raw on-disk file bytes. */
+export declare function sha256Revision(buf: Buffer): string;
+/** Inspect a raw memory file for structural anomalies without altering the text. */
+export declare function inspectMemoryStructure(content: string): string[];
 /** Summary of one topic in the vault (used by L0 map & UI). */
 export interface TopicSummary {
     readonly topic: string;
@@ -35,6 +114,26 @@ export interface SearchMatch {
     readonly path: string;
     /** The matching line (or `[summary]` hit), capped in length. */
     readonly line: string;
+}
+/**
+ * Lock-holding file and index primitives handed to {@link MemoryStore.runExclusive}.
+ * Every path passes the same containment and trust checks as the tools.
+ */
+export interface VaultTransaction {
+    /** Canonical relative form of a memory path; throws when it is malformed or not accessible. */
+    normalize(relPath: string): Promise<string>;
+    /** Raw file text, or `undefined` when the file does not exist. */
+    read(relPath: string): Promise<string | undefined>;
+    write(relPath: string, content: string): Promise<void>;
+    /** Move a file into the dated `.trash/` directory. */
+    trash(relPath: string): Promise<void>;
+    /** Delete a file outright; only for files this plugin created and can recreate. */
+    remove(relPath: string): Promise<void>;
+    /** All visible memory files (relative paths). */
+    list(): Promise<string[]>;
+    readIndex(): Promise<IndexEntry[]>;
+    /** Set (string) or drop (undefined) index summaries for the given paths; other entries are untouched. */
+    setSummaries(changes: ReadonlyMap<string, string | undefined>): Promise<void>;
 }
 /** Options for {@link MemoryStore.search}. */
 export interface SearchOptions {
@@ -109,6 +208,7 @@ export declare class MemoryStore {
     trashDir(): string;
     /**
      * Contain and resolve a relative `.md` path inside `<root>/memories/`,
+     * rejecting `_index.md` and top-level paths without a topic directory, and
      * enforcing the trust boundary (`private/` is blocked in restricted mode).
      */
     resolve(relPath: string, opts?: {
@@ -138,7 +238,7 @@ export declare class MemoryStore {
         added: number;
     }>;
     /** Append one entry (when given) to a History body, then enforce the retention cap. */
-    private pushHistory;
+    pushHistory(history: string, entry?: string): string;
     /** Save the complete previous file text as `<root>/.history/<rel>/<utc>.md` and prune old snapshots. */
     private archiveSnapshot;
     /** Validate a session id and resolve its checkpoint/audit file under `<root>/sessions/`. */
@@ -150,8 +250,17 @@ export declare class MemoryStore {
     appendExtractionLog(line: string): Promise<void>;
     failedAnswerLogPath(): string;
     appendFailedAnswer(entry: object): Promise<void>;
+    /** Directory holding organize batches (drafts, backups, manifests). */
+    organizeDir(): string;
+    /**
+     * Run a multi-file operation while holding the write queue, so no tool call
+     * or background extraction interleaves. `op` must only touch the vault
+     * through the transaction (the queued methods would deadlock).
+     */
+    runExclusive<T>(trust: TrustContext, op: (tx: VaultTransaction) => Promise<T>): Promise<T>;
     /** Soft-delete: move the file under `<root>/.trash/<date>/`, never overwriting. */
     softDelete(relPath: string, trust?: TrustContext): Promise<void>;
+    private softDeleteNow;
     /** Parse the full on-disk `_index.md` unfiltered (internal). */
     private readIndexRaw;
     /** Read visible L0 index entries, stripping `private/*` when in restricted mode. */
@@ -169,6 +278,11 @@ export declare class MemoryStore {
     refreshIndexEntry(relPath: string, summary: string): Promise<void>;
     /** Read one index entry (or undefined); restricted trust never sees `private/*` entries. */
     readIndexEntry(relPath: string, trust?: TrustContext): Promise<IndexEntry | undefined>;
+    /**
+     * Lock-free core of {@link applySummaryVerdict}; MUST only be called from
+     * inside a `this.queue.enqueue` callback.
+     */
+    private applySummaryVerdictNow;
     /**
      * Settle the catalog summary after a body change, according to an explicit
      * verdict. `set` replaces the summary (identical text counts as keep);
@@ -195,6 +309,27 @@ export declare class MemoryStore {
      * restricted mode) and supports optional `topic` scoping.
      */
     search(query: string, opts?: SearchOptions): Promise<SearchMatch[]>;
+    /**
+     * List all files in the vault for the manual settings browser (always
+     * unrestricted — never filtered by `hidePrivate` or session trust).
+     * Scans `memories/**\/*.md` on disk, excluding `_index.md`, and merges
+     * summary/stale metadata from `_index.md`.
+     */
+    listVaultFiles(opts?: VaultListOptions): Promise<VaultListResult>;
+    /**
+     * Read one file for the manual settings browser/editor (always unrestricted).
+     * Supports `'AGENTS.md'` (charter, editable), `'_index.md'` (index, read-only),
+     * and any valid memory path under `<root>/memories/`. Files larger than
+     * {@link MAX_VAULT_FILE_BYTES} are returned safely truncated with `editable: false`.
+     */
+    readVaultFile(rawPath: string): Promise<VaultReadResult>;
+    /**
+     * Save raw Markdown edits to an existing memory file or `AGENTS.md` through
+     * the store's serial {@link MutationQueue} with SHA-256 CAS protection.
+     * Rejects `_index.md` (`memory/read-only`), files over 256 KiB (`memory/too-large`),
+     * non-existent files (`memory/not-found`), and CAS mismatches unless `force: true`.
+     */
+    saveVaultFile(rawPath: string, opts: VaultSaveOptions): Promise<VaultSaveResult>;
     private writeNow;
     private writeIndexNow;
     private walkMarkdown;

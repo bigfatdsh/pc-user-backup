@@ -39,25 +39,17 @@ node install.mjs --profile "<profile 目录>" --copy --profile-config
 - `list_bundles`：每个 bundle 的 `error` 应为空、`rows` 非空；
 - `list_plugins`：对应行应为 `fiberPhase: "active"`。
 
-## 这一版（1.2.0 / 2026-12-16，DSH 0.3.0-rc.2）的要点
+## 这一版（1.3.0 / 2026-12-27，DSH 0.4.0-rc.1）的要点
 
-- **启用集合扩到 16 个**：11 个本地插件 + 4 个 registry 包 + 1 个清单级 fork；未启用的仍然不入档。
-- **新增启用**：`dsh-computer-use-turbo@2.0.0`、`dsh-verify-gate@2.0.0`（本地），
-  `dsh-orb@0.3.4`（registry；离线归档 88.9 MB，切成 3 个分片）。
-- **版本更新**：`dsh-exec-optimizer@2.2.0`、`dsh-session-cost@1.4.0`、
-  `dsh-tool-token-optimizer@1.7.0`、`@local/dsh-task-progress@0.6.1`、
-  `dsh-univer-turbo@1.2.2`。
-- **`dsh-univer-office` 仍是 fork 形态**：上游 0.7.0 的 peer 只写到 `^0.2.2-rc.1`，在 0.3.0 上会被判
-  `incompatible-version`（bundle `rows` 为空，14 个 `univer_*` 工具与预览面板全不加载）。修复只改三处声明：
-  `version`、`engines.dsh`、8 个 peer 区间；**包内代码零改动**。
-  - 本仓库的 `plugins/registry/dsh-univer-office-0.7.0.tgz` 是它的上游底座（40 MB 压缩），
-    `plugins/forks/dsh-univer-office/package.json` 是覆盖清单。
-  - **坑**：`link:` 装法不会替 fork 装依赖，必须在该目录内 `pnpm install --prod`，
-    否则宿主报 `ERR_MODULE_NOT_FOUND: Cannot find package '@puppeteer/browsers'`。
-  - 单独的说明与脚本也在：<https://github.com/bigfatdsh/dsh-univer-office>
-- **profile 组合**：5 个内置 bundle（含会话检索、会话标题两个实验 bundle）+ 16 个插件 bundle；
-  `cordis.patch.yml` 已带上 DSH 0.3.0-rc.2 下的 exec-optimizer 2.2.0 配置、compaction-basic、dsh-context 等覆盖。
-- 只收**启用中**的 16 个；另有 3 个已安装但未启用的插件，一个字节都没进档，仓库里也不出现它们的名字。
+- **启用集合仍是 16 个**：11 个本地源码插件 + 4 个 registry 离线归档 + 1 个清单级 fork；未启用的仍然不入档。
+- **版本更新**：`dsh-context@0.101.0`、`dsh-whale-widget@0.4.3`、`@alanzhao/dsh-memory-lite@2.4.2`、`dsh-univer-office@0.8.3`。
+- **`dsh-univer-office` 改用官方 0.8.3**：官方已支持 DSH 0.4，不再保留 0.7.0 本地 fork。离线归档为 `plugins/registry/dsh-univer-office-0.8.3.tgz.part1` / `.part2`，共 40.6 MB。
+- **`dsh-orb` 改为清单级 fork**：底座仍是上游 0.3.4（`plugins/registry/dsh-orb-0.3.4.tgz.part1~3`），overlay 增加 `engines.dsh: ^0.4.0-rc.1`、保留 0.4 范围，并补上 Mesh 漏声明的 `@deepseek-ai/dsh-client-connection`，版本为 `0.3.5-dsh040.1`。
+- **`dsh-verify-gate`**：本地 2.0.0 已将 `engines.dsh` 更新到 `^0.4.0-rc.1`。
+- **`memory-lite@2.4.2`**：本地仅保留 1 行 DSH 0.4 的 `timer → std:timer` 适配，详见该插件的 `ADAPTED.md`。
+- **profile 组合**：5 个内置 bundle + 16 个插件 bundle；`cordis.patch.yml` 已按当前启用集合裁剪，停用条目不写入。
+- **fork 还原注意**：`link:` 装法不会替 fork 装运行时依赖，必须先在 fork 目录执行 `pnpm install --prod`，再安装 bundle。
+- 只收**启用中**的 16 个；另有 3 个已安装但未启用，一个字节都没进档，也不在仓库里留下名字。
 
 ## 不要做的事
 

@@ -68,10 +68,25 @@ for (const plugin of locals) {
 
 // ── 2. fork：上游归档 + 清单覆盖件 ──────────────────────────────────────────
 for (const fork of forks) {
-  const base = join(ROOT, fork.base)
+  let base = join(ROOT, fork.base)
   const overlay = join(ROOT, fork.overlay)
   const to = join(root, dirNameOf(fork.name))
   console.log(`\n[FORK] ${fork.name}@${fork.version}（上游 ${fork.upstream}）`)
+  if (Array.isArray(fork.parts) && fork.parts.length > 0) {
+    const joinedDir = join(ROOT, '.joined')
+    mkdirSync(joinedDir, { recursive: true })
+    base = join(joinedDir, `${fork.name}-${fork.upstream}.tgz`)
+    if (!existsSync(base)) {
+      const chunks = []
+      for (const part of fork.parts) {
+        const partPath = join(ROOT, part.path)
+        if (!existsSync(partPath)) throw new Error(`缺少分片：${partPath}`)
+        chunks.push(readFileSync(partPath))
+      }
+      writeFileSync(base, Buffer.concat(chunks))
+      console.log(`已拼接 fork 底座 ${fork.name}@${fork.upstream}`)
+    }
+  }
   if (!existsSync(base) || !existsSync(overlay)) {
     console.warn('⚠ 缺少 base 归档或 overlay 清单，跳过')
     continue

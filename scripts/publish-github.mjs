@@ -126,24 +126,39 @@ function collectFiles (manifest) {
  * @returns {Promise<{ status: number, body: any }>} 响应。
  */
 async function call (token, method, path, body) {
-  const response = await fetch(API + path, {
-    method,
-    headers: {
-      authorization: `Bearer ${token}`,
-      accept: 'application/vnd.github+json',
-      'user-agent': 'dsh-custom-skill-publisher',
-      'x-github-api-version': '2022-11-28',
-      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  })
-  let payload = null
-  try {
-    payload = await response.json()
-  } catch {
-    payload = null
+  const attempts = 5
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const response = await fetch(API + path, {
+        method,
+        headers: {
+          authorization: `Bearer ${token}`,
+          accept: 'application/vnd.github+json',
+          'user-agent': 'dsh-custom-skill-publisher',
+          'x-github-api-version': '2022-11-28',
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+      let payload = null
+      try {
+        payload = await response.json()
+      } catch {
+        payload = null
+      }
+      // 5xx 多半是临时网关问题；4xx 是确定性失败，直接交给调用方处理。
+      if (response.status >= 500 && attempt < attempts) {
+        throw new Error(`HTTP ${response.status}`)
+      }
+      return { status: response.status, body: payload }
+    } catch (error) {
+      if (attempt >= attempts) throw error
+      const waitMs = [1000, 3000, 8000, 15000][attempt - 1] ?? 15000
+      const reason = error?.cause?.code ?? error?.message ?? String(error)
+      console.error(`  ↻ ${method} ${path} 失败（${reason}），${waitMs}ms 后重试 ${attempt}/${attempts - 1}`)
+      await new Promise((resolve) => setTimeout(resolve, waitMs))
+    }
   }
-  return { status: response.status, body: payload }
 }
 
 /**
@@ -263,6 +278,9 @@ async function main () {
     }
     tree.push({ path: file, mode: '100644', type: 'blob', sha: created.body.sha })
     uploaded += 1
+    if (uploaded <= 3 || uploaded % 10 === 0 || content.length >= 5 * 1024 * 1024) {
+      console.log(`  已上传 ${uploaded}：${file}（${(content.length / 1048576).toFixed(1)} MB）`)
+    }
   }
   console.log(`blob：复用 ${reused} 个，上传 ${uploaded} 个`)
 

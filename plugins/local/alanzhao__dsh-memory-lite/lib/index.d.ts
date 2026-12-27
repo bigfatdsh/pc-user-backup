@@ -7,6 +7,8 @@
  * - Hard trust-boundary gate (`privacy`): hides and blocks `private/` when
  *   `hidePrivate` is on, or when the session/extractor uses a restricted
  *   provider or restricted working directory.
+ * - User-triggered organizing (`organize_memory`) with drafts, a confirmation
+ *   card, batch backups, and rollback; only where `userQuestions` exists.
  * - Five model-facing tools + background incremental extraction with reconcile.
  * @module dsh-memory-lite
  */

@@ -101,6 +101,7 @@
       idleTimeoutMin: 45
     tools:
       schemaMinimal: true
+  disabled: false
 - id: tool-token-optimizer
   name: dsh-tool-token-optimizer
   config:
@@ -140,6 +141,7 @@
     writeCostHint: true
     pptLayoutHint: true
     debug: false
+  disabled: false
 - id: action-cards
   name: "@deepseek-ai/dsh-action-cards"
   config:

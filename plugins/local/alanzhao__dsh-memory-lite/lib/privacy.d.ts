@@ -14,7 +14,7 @@ import { type TrustContext } from './types.js';
  *
  * On Windows (`platform === 'win32'`) matching is case-insensitive (drive letter
  * and directory names), backslashes and slashes are interchangeable, and a
- * drive-less pattern such as `/work/G7/**` matches that path on any drive.
+ * drive-less pattern such as `/work/acme/**` matches that path on any drive.
  * A missed match fails open (the session is treated as unrestricted), so
  * these cases must not silently diverge from the Windows filesystem rules.
  * @param platform - defaults to `process.platform`; injectable for tests.
@@ -27,8 +27,8 @@ export declare function topicOfPath(relPath: string): string;
 /**
  * Sanitize and validate a topic name.
  * Legal shapes:
- *   - Public topic: single segment (`infra`, `g7`, `preferences`, `video`)
- *   - Private topic: two segments under `namespace` (`private/health`, `private/quant`)
+ *   - Public topic: single segment (`infra`, `work`, `preferences`, `dev`)
+ *   - Private topic: two segments under `namespace` (`private/health`, `private/finance`)
  * Rejects empty strings, `..`, leading slashes, bare `private` without subtopic,
  * or deeper nesting (> 2 segments).
  */

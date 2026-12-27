@@ -4,6 +4,7 @@
  * index management, and path+summary+body search.
  * @module dsh-memory-lite/src/memory-store
  */
+import { createHash } from 'node:crypto';
 import { readFile as readFileNode, readdir, rename, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative } from 'node:path';
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
@@ -11,7 +12,7 @@ import { DEFAULT_PRIVATE_NAMESPACE, PREFERENCES_TOPIC } from './types.js';
 import { containWithin, ensureDir, MemoryPathError, realpathSafe } from './path.js';
 import { applyPatch, bulletLines, lineKey } from './patch.js';
 import { isPrivatePath, normalizeTopic, topicOfPath, UNRESTRICTED_TRUST } from './privacy.js';
-import { isStale, STALE_MARK, stripStale } from './summary.js';
+import { isStale, parseSummaryField, STALE_MARK, stripStale } from './summary.js';
 import { DEFAULT_CHARTER } from './default-charter.js';
 /** Marker file (under the vault root) recording that the default charter was already seeded or skipped. */
 export const CHARTER_SEED_MARKER = '.charter-seeded';
@@ -35,6 +36,101 @@ export const MAX_LOG_LINES = 5000;
 export const DEFAULT_HISTORY = { maxEntries: 5, entryMaxChars: 240, archiveKeep: 5 };
 /** Directory (beside `memories/`) that holds full pre-change snapshots. */
 export const ARCHIVE_DIR = '.history';
+/** Max UTF-8 file size supported by the vault browser/editor (256 KiB). */
+export const MAX_VAULT_FILE_BYTES = 256 * 1024;
+/** Max number of memory files returned by a single vault list call. */
+export const MAX_VAULT_LIST_FILES = 2000;
+/** Structured error thrown by vault browse/read/save methods and mapped to RPC error results. */
+export class MemoryVaultError extends Error {
+    name = 'MemoryVaultError';
+    code;
+    details;
+    constructor(code, message, details = {}) {
+        super(message);
+        this.code = code;
+        this.details = details;
+    }
+}
+/** Compute the revision token (`sha256:<hex>`) from raw on-disk file bytes. */
+export function sha256Revision(buf) {
+    return 'sha256:' + createHash('sha256').update(buf).digest('hex');
+}
+/** Slice a UTF-8 buffer to at most `maxBytes` without splitting a multibyte code point. */
+function sliceUtf8Bytes(buf, maxBytes) {
+    if (maxBytes <= 0)
+        return '';
+    if (buf.length <= maxBytes)
+        return buf.toString('utf8');
+    let start = maxBytes - 1;
+    while (start > 0 && (buf[start] & 0xc0) === 0x80)
+        start -= 1;
+    const lead = buf[start];
+    const charLen = lead < 0x80 ? 1 : (lead & 0xe0) === 0xc0 ? 2 : (lead & 0xf0) === 0xe0 ? 3 : 4;
+    const cut = start + charLen <= maxBytes ? maxBytes : start;
+    return buf.subarray(0, cut).toString('utf8');
+}
+/** Normalize line endings to LF and ensure non-empty markdown ends with `\n`, preserving all else verbatim. */
+function normalizeRawMarkdown(content) {
+    const lf = content.replace(/\r\n?/g, '\n');
+    if (lf === '')
+        return '';
+    return lf.endsWith('\n') ? lf : `${lf}\n`;
+}
+/** Inspect a raw memory file for structural anomalies without altering the text. */
+export function inspectMemoryStructure(content) {
+    const text = content.replace(/\r\n?/g, '\n');
+    const warnings = [];
+    const lines = text.split('\n');
+    const firstLine = lines[0] ?? '';
+    if (!firstLine.startsWith('# ') || firstLine.slice(2).trim() === '') {
+        warnings.push('缺少一级标题（首行应为 "# 标题"）');
+    }
+    const currentCount = (text.match(/^## Current\s*$/gm) ?? []).length;
+    const historyCount = (text.match(/^## History\s*$/gm) ?? []).length;
+    const relatedCount = (text.match(/^## Related\s*$/gm) ?? []).length;
+    if (currentCount === 0) {
+        warnings.push('缺少 "## Current" 段落');
+    }
+    else {
+        if (currentCount > 1) {
+            warnings.push(`存在 ${currentCount} 个重复的 "## Current" 段落（自动合并/更新时仅最后一段生效）`);
+        }
+        const currentBodies = [];
+        let inCurrent = false;
+        let buf = [];
+        for (const line of lines) {
+            if (/^## Current\s*$/.test(line)) {
+                if (inCurrent)
+                    currentBodies.push(buf.join('\n').trim());
+                inCurrent = true;
+                buf = [];
+            }
+            else if (/^## /.test(line)) {
+                if (inCurrent) {
+                    currentBodies.push(buf.join('\n').trim());
+                    inCurrent = false;
+                    buf = [];
+                }
+            }
+            else if (inCurrent) {
+                buf.push(line);
+            }
+        }
+        if (inCurrent)
+            currentBodies.push(buf.join('\n').trim());
+        const effectiveCurrent = currentBodies[currentBodies.length - 1] ?? '';
+        if (effectiveCurrent === '') {
+            warnings.push('"## Current" 段落为空');
+        }
+    }
+    if (historyCount > 1) {
+        warnings.push(`存在 ${historyCount} 个重复的 "## History" 段落`);
+    }
+    if (relatedCount > 1) {
+        warnings.push(`存在 ${relatedCount} 个重复的 "## Related" 段落`);
+    }
+    return warnings;
+}
 /** Parse a memory file into its sections; unknown sections survive in {@link MemoryFileSections.extra}. */
 export function parseMemoryFile(text) {
     const lines = text.split('\n');
@@ -244,6 +340,7 @@ export class MemoryStore {
     }
     /**
      * Contain and resolve a relative `.md` path inside `<root>/memories/`,
+     * rejecting `_index.md` and top-level paths without a topic directory, and
      * enforcing the trust boundary (`private/` is blocked in restricted mode).
      */
     async resolve(relPath, opts = {}) {
@@ -256,8 +353,18 @@ export class MemoryStore {
         const memoriesReal = await realpathSafe(memories);
         const abs = await containWithin(memories, cleaned);
         const rel = relative(memoriesReal, abs).replaceAll('\\', '/');
+        if (basename(rel).toLowerCase() === '_index.md') {
+            throw new MemoryPathError(`access denied: ${JSON.stringify(rel)} is the reserved catalog index`);
+        }
+        const segments = rel.split('/');
+        if (segments.length < 2) {
+            throw new MemoryPathError(`memory path must include a topic directory (e.g. <topic>/file.md): ${JSON.stringify(rel)}`);
+        }
         if (opts.trust?.restricted === true && isPrivatePath(rel, this.privateNamespace)) {
             throw new MemoryPathError(`access denied: ${JSON.stringify(rel)} is inside the private namespace (restricted mode)`);
+        }
+        if (isPrivatePath(rel, this.privateNamespace) && segments.length < 3) {
+            throw new MemoryPathError(`private memory path must include a subtopic (e.g. ${this.privateNamespace}/<subtopic>/file.md): ${JSON.stringify(rel)}`);
         }
         return { abs, rel, base: memoriesReal };
     }
@@ -362,7 +469,7 @@ export class MemoryStore {
     /** Save the complete previous file text as `<root>/.history/<rel>/<utc>.md` and prune old snapshots. */
     async archiveSnapshot(resolved, previous) {
         if (this.history.archiveKeep <= 0)
-            return;
+            return false;
         try {
             const dir = join(dirname(resolved.base), ARCHIVE_DIR, resolved.rel);
             await ensureDir(dir);
@@ -372,9 +479,11 @@ export class MemoryStore {
             for (const name of names.slice(0, Math.max(0, names.length - this.history.archiveKeep))) {
                 await unlink(join(dir, name)).catch(() => { });
             }
+            return true;
         }
         catch {
             // archive is a safety net, not part of the functional path
+            return false;
         }
     }
     /** Validate a session id and resolve its checkpoint/audit file under `<root>/sessions/`. */
@@ -443,16 +552,75 @@ export class MemoryStore {
             await writeFileAtomic(abs, lines.join('\n') + '\n', { mode: 0o600, dirMode: 0o700 });
         }).catch(() => { });
     }
+    /** Directory holding organize batches (drafts, backups, manifests). */
+    organizeDir() {
+        return join(this.root, '.organize');
+    }
+    /**
+     * Run a multi-file operation while holding the write queue, so no tool call
+     * or background extraction interleaves. `op` must only touch the vault
+     * through the transaction (the queued methods would deadlock).
+     */
+    runExclusive(trust, op) {
+        const tx = {
+            normalize: async (relPath) => (await this.resolve(relPath, { write: true, trust })).rel,
+            read: async (relPath) => {
+                const { abs } = await this.resolve(relPath, { trust });
+                try {
+                    return await readFileNode(abs, 'utf8');
+                }
+                catch (error) {
+                    if (error.code === 'ENOENT')
+                        return undefined;
+                    throw error;
+                }
+            },
+            write: (relPath, content) => this.writeNow(relPath, content, trust),
+            trash: relPath => this.softDeleteNow(relPath, trust),
+            remove: async (relPath) => {
+                const { abs } = await this.resolve(relPath, { write: true, trust });
+                await unlink(abs);
+            },
+            list: async () => {
+                const memories = this.memoriesRoot();
+                await ensureDir(memories);
+                const found = [];
+                await this.walkMarkdown(memories, memories, trust, async (_abs, rel) => {
+                    const depth = rel.split('/').length;
+                    if (depth >= (isPrivatePath(rel, this.privateNamespace) ? 3 : 2))
+                        found.push(rel);
+                });
+                return found.sort();
+            },
+            readIndex: () => this.readIndex(trust),
+            setSummaries: async (changes) => {
+                for (const path of changes.keys())
+                    await this.resolve(path, { write: true, trust });
+                const next = (await this.readIndexRaw()).filter(entry => !changes.has(entry.path));
+                for (const [path, summary] of changes) {
+                    if (summary !== undefined)
+                        next.push({ topic: topicOfPath(path), path, summary });
+                }
+                await this.writeIndexNow(next);
+            },
+        };
+        return this.queue.enqueue(() => op(tx));
+    }
     /** Soft-delete: move the file under `<root>/.trash/<date>/`, never overwriting. */
     softDelete(relPath, trust = UNRESTRICTED_TRUST) {
-        return this.queue.enqueue(async () => {
-            const { abs, rel } = await this.resolve(relPath, { write: true, trust });
-            const day = new Date().toISOString().slice(0, 10);
-            const destDir = join(this.trashDir(), day);
-            await ensureDir(destDir);
-            const dest = join(destDir, `${basename(rel)}.${Date.now().toString(36)}`);
-            await rename(abs, dest);
-        });
+        return this.queue.enqueue(() => this.softDeleteNow(relPath, trust));
+    }
+    async softDeleteNow(relPath, trust) {
+        const { abs, rel } = await this.resolve(relPath, { write: true, trust });
+        const day = new Date().toISOString().slice(0, 10);
+        const destDir = join(this.trashDir(), day);
+        await ensureDir(destDir);
+        const base = join(destDir, `${basename(rel)}.${Date.now().toString(36)}`);
+        let dest = base;
+        // Same-named files from different topics can land in the same millisecond.
+        for (let n = 1; await stat(dest).then(() => true, () => false); n += 1)
+            dest = `${base}-${n}`;
+        await rename(abs, dest);
     }
     /** Parse the full on-disk `_index.md` unfiltered (internal). */
     async readIndexRaw() {
@@ -533,36 +701,41 @@ export class MemoryStore {
         });
     }
     /**
+     * Lock-free core of {@link applySummaryVerdict}; MUST only be called from
+     * inside a `this.queue.enqueue` callback.
+     */
+    async applySummaryVerdictNow(relPath, verdict, fallback) {
+        const entries = await this.readIndexRaw();
+        const existing = entries.find(entry => entry.path === relPath);
+        const before = existing?.summary;
+        let after;
+        let action;
+        if (verdict.kind === 'set') {
+            const unchanged = existing !== undefined && verdict.text === stripStale(existing.summary);
+            after = verdict.text;
+            action = unchanged ? 'kept' : 'changed';
+        }
+        else if (existing !== undefined) {
+            after = stripStale(existing.summary);
+            action = 'kept';
+        }
+        else {
+            after = fallback;
+            action = 'changed';
+        }
+        const next = entries.filter(entry => entry.path !== relPath);
+        next.push({ topic: topicOfPath(relPath), path: relPath, summary: after });
+        await this.writeIndexNow(next);
+        return { ...(before === undefined ? {} : { before }), after, action };
+    }
+    /**
      * Settle the catalog summary after a body change, according to an explicit
      * verdict. `set` replaces the summary (identical text counts as keep);
      * `keep` retains the existing one, clearing any stale marker, or writes
      * `fallback` when the file has no entry yet.
      */
     applySummaryVerdict(relPath, verdict, fallback) {
-        return this.queue.enqueue(async () => {
-            const entries = await this.readIndexRaw();
-            const existing = entries.find(entry => entry.path === relPath);
-            const before = existing?.summary;
-            let after;
-            let action;
-            if (verdict.kind === 'set') {
-                const unchanged = existing !== undefined && verdict.text === stripStale(existing.summary);
-                after = verdict.text;
-                action = unchanged ? 'kept' : 'changed';
-            }
-            else if (existing !== undefined) {
-                after = stripStale(existing.summary);
-                action = 'kept';
-            }
-            else {
-                after = fallback;
-                action = 'changed';
-            }
-            const next = entries.filter(entry => entry.path !== relPath);
-            next.push({ topic: topicOfPath(relPath), path: relPath, summary: after });
-            await this.writeIndexNow(next);
-            return { ...(before === undefined ? {} : { before }), after, action };
-        });
+        return this.queue.enqueue(() => this.applySummaryVerdictNow(relPath, verdict, fallback));
     }
     /**
      * Flag the catalog summary as possibly outdated (appends {@link STALE_MARK},
@@ -674,6 +847,377 @@ export class MemoryStore {
         });
         return matches;
     }
+    /**
+     * List all files in the vault for the manual settings browser (always
+     * unrestricted — never filtered by `hidePrivate` or session trust).
+     * Scans `memories/**\/*.md` on disk, excluding `_index.md`, and merges
+     * summary/stale metadata from `_index.md`.
+     */
+    async listVaultFiles(opts = {}) {
+        const ns = this.privateNamespace;
+        let charter = null;
+        try {
+            const abs = await containWithin(this.root, 'AGENTS.md');
+            const st = await stat(abs);
+            if (st.isFile()) {
+                charter = { path: 'AGENTS.md', kind: 'charter', sizeBytes: st.size, mtimeMs: st.mtimeMs };
+            }
+        }
+        catch {
+            // absent or outside root
+        }
+        const memories = this.memoriesRoot();
+        let index = null;
+        const indexByPath = new Map();
+        try {
+            const abs = await containWithin(memories, '_index.md');
+            const st = await stat(abs);
+            if (st.isFile()) {
+                index = { path: '_index.md', kind: 'index', sizeBytes: st.size, mtimeMs: st.mtimeMs };
+                const rawIndex = await readFileNode(abs, 'utf8');
+                for (const entry of parseIndex(rawIndex)) {
+                    if (!indexByPath.has(entry.path))
+                        indexByPath.set(entry.path, entry);
+                }
+            }
+        }
+        catch {
+            // absent or outside memories root
+        }
+        let topicFilter;
+        if (opts.topic !== undefined && opts.topic.trim() !== '') {
+            const cleaned = opts.topic.trim().replace(/^\/+|\/+$/g, '');
+            if (cleaned === ns) {
+                topicFilter = ns;
+            }
+            else {
+                try {
+                    topicFilter = normalizeTopic(cleaned, ns);
+                }
+                catch (error) {
+                    throw new MemoryVaultError('memory/invalid-payload', error instanceof Error ? error.message : String(error));
+                }
+            }
+        }
+        const matchesTopic = (rel) => {
+            if (topicFilter === undefined)
+                return true;
+            if (topicFilter === ns)
+                return isPrivatePath(rel, ns);
+            return topicOfPath(rel) === topicFilter;
+        };
+        const discovered = [];
+        let memoriesExists = false;
+        try {
+            memoriesExists = (await stat(memories)).isDirectory();
+        }
+        catch {
+            memoriesExists = false;
+        }
+        if (memoriesExists) {
+            await this.walkMarkdown(memories, memories, UNRESTRICTED_TRUST, async (fileAbs, rel) => {
+                const segments = rel.split('/');
+                if (segments.length < 2)
+                    return;
+                if (isPrivatePath(rel, ns) && segments.length < 3)
+                    return;
+                if (!matchesTopic(rel))
+                    return;
+                let st;
+                try {
+                    st = await stat(fileAbs);
+                }
+                catch {
+                    return;
+                }
+                if (!st.isFile())
+                    return;
+                const entry = indexByPath.get(rel);
+                discovered.push({
+                    path: rel,
+                    topic: topicOfPath(rel),
+                    isPrivate: isPrivatePath(rel, ns),
+                    summary: entry?.summary ?? '',
+                    indexed: entry !== undefined,
+                    stale: entry !== undefined && isStale(entry.summary),
+                    sizeBytes: st.size,
+                    mtimeMs: st.mtimeMs,
+                });
+            });
+        }
+        discovered.sort((a, b) => b.mtimeMs - a.mtimeMs || a.path.localeCompare(b.path));
+        const total = discovered.length;
+        const limit = Math.min(Math.max(1, opts.limit ?? MAX_VAULT_LIST_FILES), MAX_VAULT_LIST_FILES);
+        return { charter, index, files: discovered.slice(0, limit), total };
+    }
+    /**
+     * Read one file for the manual settings browser/editor (always unrestricted).
+     * Supports `'AGENTS.md'` (charter, editable), `'_index.md'` (index, read-only),
+     * and any valid memory path under `<root>/memories/`. Files larger than
+     * {@link MAX_VAULT_FILE_BYTES} are returned safely truncated with `editable: false`.
+     */
+    async readVaultFile(rawPath) {
+        const cleaned = rawPath.trim();
+        if (cleaned === '') {
+            throw new MemoryVaultError('memory/invalid-path', 'file path must not be empty');
+        }
+        if (cleaned === 'AGENTS.md') {
+            let abs;
+            try {
+                abs = await containWithin(this.root, 'AGENTS.md');
+            }
+            catch (error) {
+                throw new MemoryVaultError('memory/invalid-path', error instanceof Error ? error.message : String(error));
+            }
+            let st;
+            try {
+                st = await stat(abs);
+            }
+            catch {
+                throw new MemoryVaultError('memory/not-found', 'AGENTS.md not found');
+            }
+            if (!st.isFile()) {
+                throw new MemoryVaultError('memory/not-found', 'AGENTS.md not found');
+            }
+            const buf = await readFileNode(abs);
+            const sizeBytes = buf.length;
+            const truncated = sizeBytes > MAX_VAULT_FILE_BYTES;
+            return {
+                path: 'AGENTS.md',
+                kind: 'charter',
+                content: truncated ? sliceUtf8Bytes(buf, MAX_VAULT_FILE_BYTES) : buf.toString('utf8'),
+                revision: sha256Revision(buf),
+                mtimeMs: st.mtimeMs,
+                sizeBytes,
+                editable: !truncated,
+                truncated,
+            };
+        }
+        if (cleaned === '_index.md') {
+            let abs;
+            try {
+                abs = await containWithin(this.memoriesRoot(), '_index.md');
+            }
+            catch (error) {
+                throw new MemoryVaultError('memory/invalid-path', error instanceof Error ? error.message : String(error));
+            }
+            let st;
+            try {
+                st = await stat(abs);
+            }
+            catch {
+                throw new MemoryVaultError('memory/not-found', '_index.md not found');
+            }
+            if (!st.isFile()) {
+                throw new MemoryVaultError('memory/not-found', '_index.md not found');
+            }
+            const buf = await readFileNode(abs);
+            const sizeBytes = buf.length;
+            const truncated = sizeBytes > MAX_VAULT_FILE_BYTES;
+            return {
+                path: '_index.md',
+                kind: 'index',
+                content: truncated ? sliceUtf8Bytes(buf, MAX_VAULT_FILE_BYTES) : buf.toString('utf8'),
+                revision: sha256Revision(buf),
+                mtimeMs: st.mtimeMs,
+                sizeBytes,
+                editable: false,
+                truncated,
+            };
+        }
+        let abs;
+        let rel;
+        try {
+            const resolved = await this.resolve(cleaned, { trust: UNRESTRICTED_TRUST });
+            abs = resolved.abs;
+            rel = resolved.rel;
+        }
+        catch (error) {
+            throw new MemoryVaultError('memory/invalid-path', error instanceof Error ? error.message : String(error));
+        }
+        let st;
+        try {
+            st = await stat(abs);
+        }
+        catch {
+            throw new MemoryVaultError('memory/not-found', `memory file not found: ${JSON.stringify(rel)}`);
+        }
+        if (!st.isFile()) {
+            throw new MemoryVaultError('memory/not-found', `memory file not found: ${JSON.stringify(rel)}`);
+        }
+        const buf = await readFileNode(abs);
+        const sizeBytes = buf.length;
+        const truncated = sizeBytes > MAX_VAULT_FILE_BYTES;
+        const content = truncated ? sliceUtf8Bytes(buf, MAX_VAULT_FILE_BYTES) : buf.toString('utf8');
+        const indexEntries = await this.readIndexRaw();
+        const entry = indexEntries.find(e => e.path === rel);
+        return {
+            path: rel,
+            kind: 'memory',
+            content,
+            revision: sha256Revision(buf),
+            mtimeMs: st.mtimeMs,
+            sizeBytes,
+            editable: !truncated,
+            truncated,
+            topic: topicOfPath(rel),
+            isPrivate: isPrivatePath(rel, this.privateNamespace),
+            indexed: entry !== undefined,
+            summary: entry?.summary ?? '',
+            stale: entry !== undefined && isStale(entry.summary),
+            warnings: truncated ? [] : inspectMemoryStructure(content),
+        };
+    }
+    /**
+     * Save raw Markdown edits to an existing memory file or `AGENTS.md` through
+     * the store's serial {@link MutationQueue} with SHA-256 CAS protection.
+     * Rejects `_index.md` (`memory/read-only`), files over 256 KiB (`memory/too-large`),
+     * non-existent files (`memory/not-found`), and CAS mismatches unless `force: true`.
+     */
+    async saveVaultFile(rawPath, opts) {
+        const cleaned = rawPath.trim();
+        if (cleaned === '') {
+            throw new MemoryVaultError('memory/invalid-path', 'file path must not be empty');
+        }
+        if (cleaned === '_index.md') {
+            throw new MemoryVaultError('memory/read-only', '_index.md is read-only and cannot be saved');
+        }
+        const normalized = normalizeRawMarkdown(opts.content);
+        if (Buffer.byteLength(opts.content, 'utf8') > MAX_VAULT_FILE_BYTES
+            || Buffer.byteLength(normalized, 'utf8') > MAX_VAULT_FILE_BYTES) {
+            throw new MemoryVaultError('memory/too-large', `file content exceeds the ${MAX_VAULT_FILE_BYTES}-byte limit`, { maxBytes: MAX_VAULT_FILE_BYTES });
+        }
+        if (cleaned === 'AGENTS.md') {
+            return this.queue.enqueue(async () => {
+                let abs;
+                try {
+                    abs = await containWithin(this.root, 'AGENTS.md');
+                }
+                catch (error) {
+                    throw new MemoryVaultError('memory/invalid-path', error instanceof Error ? error.message : String(error));
+                }
+                let st;
+                try {
+                    st = await stat(abs);
+                }
+                catch {
+                    throw new MemoryVaultError('memory/not-found', 'AGENTS.md not found');
+                }
+                if (!st.isFile()) {
+                    throw new MemoryVaultError('memory/not-found', 'AGENTS.md not found');
+                }
+                const currentBuf = await readFileNode(abs);
+                const currentRev = sha256Revision(currentBuf);
+                if (opts.expectedRevision !== currentRev && opts.force !== true) {
+                    throw new MemoryVaultError('memory/conflict', 'AGENTS.md has been modified since it was loaded', {
+                        revision: currentRev,
+                        mtimeMs: st.mtimeMs,
+                    });
+                }
+                const nextBuf = Buffer.from(normalized, 'utf8');
+                if (nextBuf.equals(currentBuf)) {
+                    return {
+                        path: 'AGENTS.md',
+                        revision: currentRev,
+                        mtimeMs: st.mtimeMs,
+                        sizeBytes: currentBuf.length,
+                        archived: false,
+                        warnings: [],
+                    };
+                }
+                const rootReal = await realpathSafe(this.root);
+                const archived = await this.archiveSnapshot({ rel: 'AGENTS.md', base: join(rootReal, 'memories') }, currentBuf.toString('utf8'));
+                await writeFileAtomic(abs, normalized, { mode: 0o600, dirMode: 0o700 });
+                const afterStat = await stat(abs);
+                return {
+                    path: 'AGENTS.md',
+                    revision: sha256Revision(nextBuf),
+                    mtimeMs: afterStat.mtimeMs,
+                    sizeBytes: nextBuf.length,
+                    archived,
+                    warnings: [],
+                };
+            });
+        }
+        if (opts.summary === undefined) {
+            throw new MemoryVaultError('memory/invalid-payload', 'summary verdict is required when saving a memory file');
+        }
+        let verdict;
+        if (opts.summary.kind === 'keep') {
+            verdict = { kind: 'keep' };
+        }
+        else {
+            const normalizedVerdict = parseSummaryField(opts.summary.text);
+            if (normalizedVerdict === undefined) {
+                throw new MemoryVaultError('memory/invalid-payload', 'summary.text must be non-empty');
+            }
+            verdict = normalizedVerdict;
+        }
+        return this.queue.enqueue(async () => {
+            let resolved;
+            try {
+                resolved = await this.resolve(cleaned, { write: true, trust: UNRESTRICTED_TRUST });
+            }
+            catch (error) {
+                throw new MemoryVaultError('memory/invalid-path', error instanceof Error ? error.message : String(error));
+            }
+            let st;
+            try {
+                st = await stat(resolved.abs);
+            }
+            catch {
+                throw new MemoryVaultError('memory/not-found', `memory file not found: ${JSON.stringify(resolved.rel)}`);
+            }
+            if (!st.isFile()) {
+                throw new MemoryVaultError('memory/not-found', `memory file not found: ${JSON.stringify(resolved.rel)}`);
+            }
+            const currentBuf = await readFileNode(resolved.abs);
+            const currentRev = sha256Revision(currentBuf);
+            if (opts.expectedRevision !== currentRev && opts.force !== true) {
+                throw new MemoryVaultError('memory/conflict', `memory file has been modified since it was loaded: ${resolved.rel}`, {
+                    revision: currentRev,
+                    mtimeMs: st.mtimeMs,
+                });
+            }
+            const nextBuf = Buffer.from(normalized, 'utf8');
+            const contentChanged = !nextBuf.equals(currentBuf);
+            const warnings = inspectMemoryStructure(normalized);
+            const existingEntries = await this.readIndexRaw();
+            const existingEntry = existingEntries.find(e => e.path === resolved.rel);
+            if (!contentChanged && existingEntry !== undefined && !isStale(existingEntry.summary)) {
+                if (verdict.kind === 'keep' || (verdict.kind === 'set' && verdict.text === existingEntry.summary)) {
+                    return {
+                        path: resolved.rel,
+                        revision: currentRev,
+                        mtimeMs: st.mtimeMs,
+                        sizeBytes: currentBuf.length,
+                        archived: false,
+                        summary: { before: existingEntry.summary, after: existingEntry.summary, action: 'kept' },
+                        warnings,
+                    };
+                }
+            }
+            let archived = false;
+            let afterStat = st;
+            if (contentChanged) {
+                archived = await this.archiveSnapshot(resolved, currentBuf.toString('utf8'));
+                await writeFileAtomic(resolved.abs, normalized, { mode: 0o600, dirMode: 0o700 });
+                afterStat = await stat(resolved.abs);
+            }
+            const parsed = parseMemoryFile(normalized);
+            const fallback = summaryOf(parsed.current !== '' ? parsed.current : normalized);
+            const summary = await this.applySummaryVerdictNow(resolved.rel, verdict, fallback);
+            return {
+                path: resolved.rel,
+                revision: contentChanged ? sha256Revision(nextBuf) : currentRev,
+                mtimeMs: afterStat.mtimeMs,
+                sizeBytes: contentChanged ? nextBuf.length : currentBuf.length,
+                archived,
+                summary,
+                warnings,
+            };
+        });
+    }
     async writeNow(relPath, content, trust) {
         const { abs } = await this.resolve(relPath, { write: true, trust });
         await writeFileAtomic(abs, content, { mode: 0o600, dirMode: 0o700 });
@@ -705,7 +1249,7 @@ export class MemoryStore {
                     continue;
                 await this.walkMarkdown(base, abs, trust, visit);
             }
-            else if (entry.isFile() && extname(entry.name).toLowerCase() === '.md' && entry.name !== '_index.md') {
+            else if (entry.isFile() && extname(entry.name).toLowerCase() === '.md' && entry.name.toLowerCase() !== '_index.md') {
                 if (trust.restricted && isPrivatePath(rel, ns))
                     continue;
                 await visit(abs, rel);

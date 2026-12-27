@@ -11,12 +11,14 @@ import { topicOfPath } from '../privacy.js';
 export function applyReadMemoryTool(ctx, deps) {
     const tool = defineTool({
         name: 'read_memory',
-        description: 'Read one memory file (e.g. infra/cpa.md) or list all memories inside a topic directory (e.g. private/health/). Use exact paths from the memory catalog or search_memory results.',
+        host: 'independent',
+        isConcurrencySafe: () => true,
+        description: 'Read one memory file (e.g. infra/nginx.md) or list all memories inside a topic directory (e.g. private/health/). Use exact paths from the memory catalog or search_memory results.',
         parameters: {
             path: {
                 type: 'string',
                 required: true,
-                description: 'Memory file path (.md) or topic directory (e.g. infra/cpa.md or private/health/).',
+                description: 'Memory file path (.md) or topic directory (e.g. infra/nginx.md or private/health/).',
             },
         },
         output: {

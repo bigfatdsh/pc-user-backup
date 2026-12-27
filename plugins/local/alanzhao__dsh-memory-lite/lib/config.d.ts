@@ -16,7 +16,7 @@ export declare const DEFAULT_HOT_BUDGET_RATIO = 0.7;
 export declare const DEFAULT_HEADER_ORDER = -1;
 /** One optional safety-net path rule forcing writes/extractions under `pattern` into a private topic. */
 export interface PrivatePathRule {
-    /** Path glob pattern (~ expanded), e.g. `~/Documents/健康分析/**`. */
+    /** Path glob pattern (~ expanded), e.g. `~/Documents/health/**`. */
     pattern: string;
     /** Target private topic, e.g. `private/health`. */
     topic: string;
@@ -112,6 +112,15 @@ export interface ExtractionConfig {
     /** Byte budget for the numbered Current shown to the reconcile call; larger files fall back to append. Defaults to 24576. */
     reconcileMaxBytes: number;
 }
+/** How far an organize run may go to check memories against reality. */
+export type OrganizeVerification = 'off' | 'local' | 'remote';
+/** User-triggered memory tidying (`organize_memory`). */
+export interface OrganizeConfig {
+    /** off = text only; local = files and commands on this machine; remote = also read-only access to remote systems. Defaults to local. */
+    verification: OrganizeVerification;
+    /** Free-form user rules handed verbatim to the organizing session (reachable hosts, forbidden probes, …). Defaults to ''. */
+    instructions: string;
+}
 /** Raw plugin configuration as written in cordis.yml; every field optional. */
 export interface MemoryConfig {
     root?: string;
@@ -120,6 +129,7 @@ export interface MemoryConfig {
     tools?: Partial<ToolsConfig>;
     extraction?: Partial<ExtractionConfig>;
     history?: Partial<HistoryConfig>;
+    organize?: Partial<OrganizeConfig>;
     ui?: Partial<UiConfig>;
 }
 /** Fully defaulted configuration after {@link resolveConfig}. */
@@ -131,6 +141,7 @@ export interface ResolvedConfig {
     tools: ToolsConfig;
     extraction: ExtractionConfig;
     history: HistoryConfig;
+    organize: OrganizeConfig;
     ui: UiConfig;
 }
 /** Validate the plugin configuration shape. Unknown keys are tolerated for forward compatibility. */

@@ -28,13 +28,18 @@ export interface ExtractionSessionLike {
     readonly id: string;
     readonly header: {
         readonly cwd?: string;
-        readonly origin?: 'subagent';
+        readonly origin?: string;
     };
     readonly events?: readonly {
         readonly type: string;
         readonly seq: number;
         readonly data: unknown;
     }[];
+    readEvents?(fromSeq?: number, toSeqExclusive?: number): Promise<readonly {
+        readonly type: string;
+        readonly seq: number;
+        readonly data: unknown;
+    }[]>;
     snapshotEvents?(fromSeq?: number, toSeqExclusive?: number): readonly {
         readonly type: string;
         readonly seq: number;
@@ -92,6 +97,6 @@ export interface AppliedDecision {
 export declare function applyDecision(store: MemoryStore, decision: ExtractionDecision, hooks?: ApplyHooks): Promise<string | undefined>;
 /** Apply one decision and report how it landed, enforcing trust-boundary rules. */
 export declare function applyDecisionDetailed(store: MemoryStore, decision: ExtractionDecision, hooks?: ApplyHooks): Promise<AppliedDecision>;
-/** Light keyword heuristic: frequent Latin words and CJK characters. */
+/** Light keyword heuristic: frequent Latin words and CJK bigrams. */
 export declare function extractKeywords(text: string, max: number): string[];
 export {};

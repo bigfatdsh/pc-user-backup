@@ -32,10 +32,10 @@ export declare function renderCatalogUpdate(options: RenderCatalogOptions): User
 /** Whether a published catalog text still matches the current rendering. */
 export declare function isCurrentCatalogText(text: string, options: RenderCatalogOptions): boolean;
 /** Latest catalog message this session published, plus its text while still on the visible surface. */
-export declare function catalogHistory(agent: Agent): {
+export declare function catalogHistory(agent: Agent): Promise<{
     published: boolean;
     visibleText?: string;
-};
+}>;
 /** The catalog message already in the entering batch, if any. */
 export declare function catalogMessage(messages: readonly UserMessage[]): {
     message: UserMessage;

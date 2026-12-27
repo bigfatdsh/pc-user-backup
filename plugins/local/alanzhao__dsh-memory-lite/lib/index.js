@@ -7,6 +7,8 @@
  * - Hard trust-boundary gate (`privacy`): hides and blocks `private/` when
  *   `hidePrivate` is on, or when the session/extractor uses a restricted
  *   provider or restricted working directory.
+ * - User-triggered organizing (`organize_memory`) with drafts, a confirmation
+ *   card, batch backups, and rollback; only where `userQuestions` exists.
  * - Five model-facing tools + background incremental extraction with reconcile.
  * @module dsh-memory-lite
  */
@@ -18,13 +20,16 @@ import { applySearchMemoryTool } from './tools/search-memory.js';
 import { applyRememberTool } from './tools/remember.js';
 import { applyUpdateMemoryTool } from './tools/update-memory.js';
 import { applyForgetMemoryTool } from './tools/forget-memory.js';
+import { applyOrganizeMemoryTool } from './tools/organize-memory.js';
+import { OrganizeEngine } from './organize/engine.js';
 import { applyMemoryCatalogInjection } from './inject.js';
 import { applyExtraction } from './extract/index.js';
 import { createStatusTracker } from './status.js';
+import { memoryVaultRpcHandlers } from './rpc/memory-vault.js';
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'dsh-memory-lite';
 /** Services this plugin requires to activate; `connection` is injected optionally below. */
-export const inject = ['tools', 'agents', 'llm', 'timer'];
+export const inject = ['tools', 'agents', 'llm', 'std:timer'];
 export { Config };
 /** Install settings namespace across dsh <= 0.1.5 (SettingsProvider) and dsh >= 0.1.7 (SettingsForms). */
 function installSettingsCompat(ctx, ns, schema, entry, hooks) {
@@ -110,7 +115,9 @@ export function apply(ctx, config = {}) {
     // after settings seed loads); `history` and `privacy` resolve live.
     let store;
     let affinity;
+    let organize;
     const storeOf = () => (store ??= new MemoryStore(live.root, () => live.history, () => live.privacy.namespace));
+    const organizeOf = () => (organize ??= new OrganizeEngine(storeOf()));
     const affinityOf = () => (affinity ??= new TopicAffinityStore(live.root));
     const defaultModel = () => {
         const svc = ctx.get('agentDefaultModel');
@@ -127,6 +134,7 @@ export function apply(ctx, config = {}) {
         config: () => live,
         get store() { return storeOf(); },
         get affinity() { return affinityOf(); },
+        get organize() { return organizeOf(); },
         defaultModel,
     };
     const readTool = applyReadMemoryTool(ctx, deps);
@@ -134,6 +142,7 @@ export function apply(ctx, config = {}) {
     applyRememberTool(ctx, deps);
     applyUpdateMemoryTool(ctx, deps);
     applyForgetMemoryTool(ctx, deps);
+    applyOrganizeMemoryTool(ctx, deps, organizeOf);
     applyMemoryCatalogInjection(ctx, deps, readTool);
     const tracker = createStatusTracker();
     applyExtraction(ctx, deps, tracker);
@@ -141,10 +150,15 @@ export function apply(ctx, config = {}) {
     installSettingsCompat(ctx, 'dsh-memory-lite', Config, unwrapConfig(config), {
         setSource: (get) => { source = get; },
         onChange: () => {
-            const next = resolveConfig(source());
-            live = store === undefined
-                ? next
-                : { ...next, root: live.root };
+            try {
+                const next = resolveConfig(source());
+                live = store === undefined
+                    ? next
+                    : { ...next, root: live.root };
+            }
+            catch (error) {
+                ctx.logger.warn('dsh-memory-lite: ignoring invalid config update: ' + String(error));
+            }
         },
     });
     void ctx.inject(['connection'], (cctx) => {
@@ -210,6 +224,9 @@ export function apply(ctx, config = {}) {
             }
             return { ok: true, value: { efforts, defaultEffort } };
         })), 'dsh-memory-lite: /api/memory-model-efforts/snapshot');
+        for (const { endpoint, handler } of memoryVaultRpcHandlers(storeOf)) {
+            cctx.effect(() => cctx.connection.fetch.register(rpcRoute(endpoint, (_ep, payload) => handler(payload))), `dsh-memory-lite: /api/${endpoint}`);
+        }
     });
     ctx.logger.info(`dsh-memory-lite: unified vault enabled (root ${live.root}, extraction ${live.extraction.mode})`);
 }

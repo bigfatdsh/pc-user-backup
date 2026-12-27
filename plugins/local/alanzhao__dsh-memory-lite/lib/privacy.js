@@ -14,7 +14,7 @@ function normalizeMatchPath(raw, platform) {
     const api = platform === 'win32' ? win32 : posix;
     return api.resolve(expanded).replaceAll('\\', '/');
 }
-/** A Windows path rooted at `\` or `/` but with no drive letter or UNC prefix (e.g. `/work/G7/**`). */
+/** A Windows path rooted at `\` or `/` but with no drive letter or UNC prefix (e.g. `/work/acme/**`). */
 function isDrivelessWindowsPath(path) {
     return /^[\\/](?![\\/])/.test(path);
 }
@@ -29,7 +29,7 @@ function escapeRegexExceptStar(text) {
  *
  * On Windows (`platform === 'win32'`) matching is case-insensitive (drive letter
  * and directory names), backslashes and slashes are interchangeable, and a
- * drive-less pattern such as `/work/G7/**` matches that path on any drive.
+ * drive-less pattern such as `/work/acme/**` matches that path on any drive.
  * A missed match fails open (the session is treated as unrestricted), so
  * these cases must not silently diverge from the Windows filesystem rules.
  * @param platform - defaults to `process.platform`; injectable for tests.
@@ -52,17 +52,22 @@ export function matchPathPattern(cwd, pattern, platform = process.platform) {
     }
     const trailingGlobstar = normPattern.endsWith('/**');
     const core = trailingGlobstar ? normPattern.slice(0, -3) : normPattern;
-    const escaped = escapeRegexExceptStar(core)
-        .replaceAll('/**/', '(?:/.*)?/')
-        .replaceAll('**', '.*')
-        .replaceAll('*', '[^/]*');
+    const escaped = escapeRegexExceptStar(core).replace(/\/\*\*\/|\*\*|\*/g, (token) => {
+        if (token === '/**/')
+            return '(?:/.*)?/';
+        if (token === '**')
+            return '.*';
+        return '[^/]*';
+    });
     const suffix = trailingGlobstar ? '(?:/.*)?' : '';
     return new RegExp(`^${escaped}${suffix}$`, win ? 'i' : '').test(normCwd);
 }
 /** Whether a relative memory path or topic belongs to the configured private namespace. */
 export function isPrivatePath(relPathOrTopic, namespace = DEFAULT_PRIVATE_NAMESPACE) {
-    const cleaned = relPathOrTopic.replace(/^\/+|\/+$/g, '');
-    return cleaned === namespace || cleaned.startsWith(namespace + '/');
+    // Case-insensitive on purpose: `Private/` is the same directory on macOS and Windows, and hiding too much is the safe side.
+    const cleaned = relPathOrTopic.replace(/^\/+|\/+$/g, '').toLowerCase();
+    const ns = namespace.toLowerCase();
+    return cleaned === ns || cleaned.startsWith(ns + '/');
 }
 /** Extract the topic prefix of a memory file path (everything before the filename). */
 export function topicOfPath(relPath) {
@@ -73,8 +78,8 @@ export function topicOfPath(relPath) {
 /**
  * Sanitize and validate a topic name.
  * Legal shapes:
- *   - Public topic: single segment (`infra`, `g7`, `preferences`, `video`)
- *   - Private topic: two segments under `namespace` (`private/health`, `private/quant`)
+ *   - Public topic: single segment (`infra`, `work`, `preferences`, `dev`)
+ *   - Private topic: two segments under `namespace` (`private/health`, `private/finance`)
  * Rejects empty strings, `..`, leading slashes, bare `private` without subtopic,
  * or deeper nesting (> 2 segments).
  */

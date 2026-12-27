@@ -13,12 +13,13 @@ import { parseSummaryField } from '../summary.js';
 export function applyRememberTool(ctx, deps) {
     ctx.tools.register(defineTool({
         name: 'remember',
+        host: 'independent',
         description: 'Remember something the user explicitly asked you to remember. Call this ONLY when the user asks to remember something; never decide on your own.',
         parameters: {
             topic: {
                 type: 'string',
                 required: true,
-                description: 'Owning topic directory (e.g. preferences, infra, dsh, g7, video, dev, or private/<subtopic> for sensitive personal info). Prefer existing topics from the catalog.',
+                description: 'Owning topic directory (e.g. preferences, infra, dev, work, or private/<subtopic> for sensitive personal info). Prefer existing topics from the catalog.',
             },
             title: { type: 'string', required: true, description: 'Short title; becomes the memory file name.' },
             content: { type: 'string', required: true, description: 'The fact or preference to remember.' },
@@ -67,7 +68,7 @@ export function applyRememberTool(ctx, deps) {
             if (!trust.restricted && trust.forcedPrivateTopic !== undefined && !isPrivatePath(topic, ns)) {
                 topic = trust.forcedPrivateTopic;
             }
-            const title = args.title.trim();
+            const title = args.title.trim().replace(/\.md$/i, '').trim();
             if (title === '')
                 throw new Error('title must be a non-empty string');
             const content = normalizeContent(args.content);

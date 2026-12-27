@@ -78,6 +78,10 @@ export const Config = z.object({
         entryMaxChars: asVolatile(z.number()),
         archiveKeep: asVolatile(z.number()),
     }),
+    organize: z.object({
+        verification: asVolatile(z.union([z.const('off'), z.const('local'), z.const('remote')])),
+        instructions: asVolatile(z.string()),
+    }),
     ui: z.object({
         headerOrder: asVolatile(z.number()),
     }),
@@ -228,6 +232,13 @@ export function resolveConfig(rawConfig = {}) {
     if (history.entryMaxChars < 20) {
         throw new Error(`dsh-memory-lite: history.entryMaxChars must be >= 20, got ${history.entryMaxChars}`);
     }
+    const organize = {
+        verification: config.organize?.verification ?? 'local',
+        instructions: (config.organize?.instructions ?? '').trim(),
+    };
+    if (!['off', 'local', 'remote'].includes(organize.verification)) {
+        throw new Error(`dsh-memory-lite: organize.verification must be off | local | remote, got ${JSON.stringify(organize.verification)}`);
+    }
     const ui = {
         headerOrder: config.ui?.headerOrder ?? DEFAULT_HEADER_ORDER,
     };
@@ -241,6 +252,7 @@ export function resolveConfig(rawConfig = {}) {
         tools: { schemaMinimal: config.tools?.schemaMinimal ?? true },
         extraction,
         history,
+        organize,
         ui,
     };
 }

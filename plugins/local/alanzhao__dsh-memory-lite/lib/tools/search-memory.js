@@ -9,10 +9,12 @@ import { assertNotSubagent, trustForExec } from '../tool-utils.js';
 export function applySearchMemoryTool(ctx, deps) {
     ctx.tools.register(defineTool({
         name: 'search_memory',
+        host: 'independent',
+        isConcurrencySafe: () => true,
         description: 'Search visible memories by keyword across titles, summaries, and contents. Optionally narrow to one topic.',
         parameters: {
-            query: { type: 'string', required: true, description: 'Search keyword or phrase, e.g. CPA or 友邦.' },
-            topic: { type: 'string', description: 'Optional topic filter, e.g. infra, g7, or private/insurance.' },
+            query: { type: 'string', required: true, description: 'Search keyword or phrase, e.g. nginx or 备份.' },
+            topic: { type: 'string', description: 'Optional topic filter, e.g. infra, work, or private/health.' },
         },
         output: {
             schema: {
