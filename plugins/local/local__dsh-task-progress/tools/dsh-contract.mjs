@@ -1,5 +1,5 @@
 /**
- * Static verification of the DeepSeek Harness 0.3.0-rc.2 client contract that
+ * Static verification of the DeepSeek Harness 0.4.0-rc.2 client contract that
  * this bundle depends on. It reads the installed application's `app.asar`
  * (overridable with `DSH_APP_ASAR`) and checks the real package sources instead
  * of trusting the test harness's stubs.
@@ -7,7 +7,7 @@
 import { closeSync, existsSync, openSync, readSync } from 'node:fs'
 
 const DEFAULT_ASAR = '/Applications/DeepSeek Harness.app/Contents/Resources/app.asar'
-const DSH_VERSION = '0.3.0-rc.2'
+const DSH_VERSION = '0.4.0-rc.2'
 const REQUIRED_PACKAGES = [
   '@deepseek-ai/dsh-api-session-controller',
   '@deepseek-ai/dsh-client-locale',

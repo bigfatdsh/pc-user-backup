@@ -686,10 +686,10 @@ test('approval displayReason prefers the host locale service and follows locale 
   view.dispose()
 })
 
-test('the package manifest matches the verified DSH 0.3.0-rc.2 client contract', () => {
+test('the package manifest matches the verified DSH 0.4.0-rc.2 client contract', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(pkg.version, '0.6.1')
-  assert.equal(pkg.engines.dsh, '>=0.3.0-rc.2 <0.4.0')
+  assert.equal(pkg.engines.dsh, '^0.3.0-rc.2 || ^0.4.0-rc.1')
   assert.equal(pkg.type, 'module')
   assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')
   assert.equal(pkg.dsh.client.platform, 'web')

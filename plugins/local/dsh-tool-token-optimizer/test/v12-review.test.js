@@ -218,9 +218,11 @@ test('spill 卫生：临时文件清理、store dispose 释放、已存在目录
     const store = createRecoveryStore({ dir });
     const path = store.record('content');
     assert.ok(path && existsSync(path));
-    assert.equal(statSync(dir).mode & 0o777, 0o755, '已存在的用户目录不应被无条件 chmod');
-    assert.equal(statSync(join(dir, 'spill')).mode & 0o777, 0o700, '自建 spill 目录应为 0700');
-    assert.equal(statSync(path).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(dir).mode & 0o777, 0o755, '已存在的用户目录不应被无条件 chmod');
+      assert.equal(statSync(join(dir, 'spill')).mode & 0o777, 0o700, '自建 spill 目录应为 0700');
+      assert.equal(statSync(path).mode & 0o777, 0o600);
+    }
 
     const storeDir = join(dir, 'spill');
     const oldTemp = join(storeDir, '.tmp-123-0123456789ab');

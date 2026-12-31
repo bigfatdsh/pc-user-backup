@@ -8,7 +8,7 @@
 
 对方需要：
 
-1. 装了 **DeepSeek Harness**（DSH，版本满足 `>=0.3.0-rc.2 <0.4.0`）
+1. 装了 **DeepSeek Harness**（DSH，版本满足 `^0.3.0-rc.2 || ^0.4.0-rc.1`）
 2. 一个能调 `plugin_manager` 工具的 agent 会话
 3. **已经装了 `dsh-orb`**（Computer Use 模式本身来自它）
 

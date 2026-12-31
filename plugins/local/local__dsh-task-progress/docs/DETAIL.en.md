@@ -107,7 +107,7 @@ and no reading of user session logs.
 
 ## Compatibility
 
-DeepSeek Harness `>=0.3.0-rc.2 <0.4.0` (verified by `tools/dsh-contract.mjs` reading the
+DeepSeek Harness `^0.3.0-rc.2 || ^0.4.0-rc.1` (verified by `tools/dsh-contract.mjs` reading the
 installed `app.asar` sources: slot contract, `todos` projection, `sessionStatus` Map,
 `displayReason` object, `useSessionStatus` injection, `awaitingFirstTurn` semantics, locale
 `resolveText`, `turn/start` / `turn/end` events, extended `TurnEndReason` kinds,

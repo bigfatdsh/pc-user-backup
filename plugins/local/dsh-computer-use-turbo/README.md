@@ -7,7 +7,7 @@
 node --test lib/index.test.js   # 136 项，全部通过（自包含，不读用户会话日志）
 ```
 
-- 适用版本：`engines.dsh` = `>=0.3.0-rc.2 <0.4.0`（在 DSH 0.3.0-rc.2 + dsh-orb 0.3.3 上核对过契约）。
+- 适用版本：`engines.dsh` = `^0.3.0-rc.2 || ^0.4.0-rc.1`（0.3.0-rc.2 契约基线，已在 DSH 0.4.0-rc.2 + dsh-orb 0.4.0 上完成兼容核对）。
 - 零第三方依赖：`lib/config.js` 直接实现 Cordis 使用的 Standard Schema 配置校验。
 
 ---

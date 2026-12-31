@@ -50,7 +50,7 @@
     "pack": "pnpm pack"
   },
   "engines": {
-    "dsh": ">=0.3.0-rc.2 <0.4.0"
+    "dsh": "^0.3.0-rc.2 || ^0.4.0-rc.1"
   },
   "meta": {
     "title": "工具结果省量 Tool Result Optimizer",

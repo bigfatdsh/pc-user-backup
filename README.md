@@ -1,6 +1,6 @@
 # 电脑用户备份 — DeepSeek Harness 插件与 profile 组合
 
-这台机器上**正在启用**的 DSH 插件的快照：本地插件源码、registry 离线归档、一个清单级 fork，以及决定组合顺序的 profile 配置。
+这台机器上**正在启用**的 DSH 插件的快照：本地插件源码、registry 离线归档，以及决定组合顺序的 profile 配置。
 目标只有一个：**换机或重装 DSH 后，能把这套插件环境一字不差拼回去。**
 
 - 收录口径：只收当前处于启用状态的插件（在 `dsh.profile.bundles` 里、且没被 `cordis.patch.yml` 的 `disabled: true` 关掉）。
@@ -13,11 +13,11 @@
 ```
 MANIFEST.json                      # 权威清单：每个插件的名字/版本/种类/路径/是否启用
 install.mjs                        # 还原脚本
+ADAPTED.md                         # 本版针对 DSH 0.4.0-rc.2 的适配与验证记录
 profile/package.json               # 原机 profile 的依赖与 dsh.profile.bundles（组合顺序）
 profile/cordis.patch.yml           # 原机 profile 的补丁层
 plugins/local/<slug>/              # link: 装的本地插件源码（已剔除 node_modules）
 plugins/registry/<name>-<ver>.tgz  # registry 包的原样归档；超过单文件上限的切成 .partN
-plugins/forks/<name>/package.json  # fork 的清单覆盖件（重产物沿用 registry 归档，不重复入 git）
 ```
 
 ## 怎么还原
@@ -26,7 +26,7 @@ plugins/forks/<name>/package.json  # fork 的清单覆盖件（重产物沿用 r
 # 1) 先看计划（不写任何东西）
 node install.mjs --profile "<profile 目录>"          # Windows 形如 C:\Users\<你>\.dsh\profiles\desktop
 
-# 2) 本地插件 + fork 落到 <profile>/vendor；也可以 --root 指定落点
+# 2) 本地插件落到 <profile>/vendor；也可以 --root 指定落点
 node install.mjs --profile "<profile 目录>" --copy
 
 # 3) registry 包：脚本会打印离线 pnpm add 命令（已带镜像，避免默认源卡死）
@@ -39,16 +39,17 @@ node install.mjs --profile "<profile 目录>" --copy --profile-config
 - `list_bundles`：每个 bundle 的 `error` 应为空、`rows` 非空；
 - `list_plugins`：对应行应为 `fiberPhase: "active"`。
 
-## 这一版（1.3.0 / 2026-12-27，DSH 0.4.0-rc.1）的要点
+## 这一版（1.4.0 / 2026-12-31，DSH 0.4.0-rc.2）的要点
 
-- **启用集合仍是 16 个**：11 个本地源码插件 + 4 个 registry 离线归档 + 1 个清单级 fork；未启用的仍然不入档。
-- **版本更新**：`dsh-context@0.101.0`、`dsh-whale-widget@0.4.3`、`@alanzhao/dsh-memory-lite@2.4.2`、`dsh-univer-office@0.8.3`。
-- **`dsh-univer-office` 改用官方 0.8.3**：官方已支持 DSH 0.4，不再保留 0.7.0 本地 fork。离线归档为 `plugins/registry/dsh-univer-office-0.8.3.tgz.part1` / `.part2`，共 40.6 MB。
-- **`dsh-orb` 改为清单级 fork**：底座仍是上游 0.3.4（`plugins/registry/dsh-orb-0.3.4.tgz.part1~3`），overlay 增加 `engines.dsh: ^0.4.0-rc.1`、保留 0.4 范围，并补上 Mesh 漏声明的 `@deepseek-ai/dsh-client-connection`，版本为 `0.3.5-dsh040.1`。
-- **`dsh-verify-gate`**：本地 2.0.0 已将 `engines.dsh` 更新到 `^0.4.0-rc.1`。
-- **`memory-lite@2.4.2`**：本地仅保留 1 行 DSH 0.4 的 `timer → std:timer` 适配，详见该插件的 `ADAPTED.md`。
-- **profile 组合**：5 个内置 bundle + 16 个插件 bundle；`cordis.patch.yml` 已按当前启用集合裁剪，停用条目不写入。
-- **fork 还原注意**：`link:` 装法不会替 fork 装运行时依赖，必须先在 fork 目录执行 `pnpm install --prod`，再安装 bundle。
+- **启用集合仍是 16 个**：11 个本地源码插件 + 5 个 registry 离线归档 + 0 个 fork；未启用的仍然不入档。
+- **版本更新**：`@alanzhao/dsh-memory-lite@2.4.4`、`dsh-context@0.103.0`、`dsh-orb@0.4.0`、`dsh-pet@0.4.15`、`dsh-whale-widget@0.5.0`、`dsh-verify-gate@2.0.1`；`dsh-univer-office@0.8.3` 与 `dsh-univer-turbo@1.2.2` 保持原版。
+- **`dsh-orb` fork 退役**：官方 0.4.0 已适配 DSH 0.4，并补齐 `@deepseek-ai/dsh-client-connection` 等 peer 声明；改用官方 registry 归档，删除 0.3.4 底座与 fork overlay。
+- **`memory-lite@2.4.4` 回到纯上游**：上游 2.4.3 起已自行完成 `timer → std:timer` 与 DSH 0.4 适配，本备份不再保留那份本地补丁。
+- **`dsh-verify-gate@2.0.1` 回到纯上游**：官方同时声明 DSH 0.3 与 0.4 两条兼容线。
+- **DSH 0.4 兼容加固**：`dsh-computer-use-turbo`、`dsh-exec-optimizer`、`dsh-session-cost`、`dsh-tool-token-optimizer`、`@local/dsh-task-progress` 的 `engines.dsh` 从 `<0.4.0` 放宽为 `^0.3.0-rc.2 || ^0.4.0-rc.1`。旧区间能放行 0.4 预发布版，但会挡住即将发布的 `0.4.0` 正式版；新范围同时放行 rc 与正式版，且没有改动运行时代码。逐项记录与测试结果见 [ADAPTED.md](ADAPTED.md)。
+- **profile 组合**：5 个内置 bundle + 16 个插件 bundle；`cordis.patch.yml` 按当前启用集合维护，并移除 DSH 0.4 已废弃的 `newFilePreview` 字段。
+- **`dsh-whale-widget@0.5.0` 是上游大版本**：从 0.4.x 升级前请先备份 `~/.dsh`；旧 Web 配置只迁移用量记录与归档，角色、泡泡等偏好可能需要重配。仓库只备份插件与 profile，不包含个人数据目录。
+- **验证**：全部启用插件的 DSH 版本约束、npm 归档完整性、隔离 profile 组合、相关单测与 DSH 0.4 契约检查均已执行，细节见 [ADAPTED.md](ADAPTED.md)。
 - 只收**启用中**的 16 个；另有 3 个已安装但未启用，一个字节都没进档，也不在仓库里留下名字。
 
 ## 不要做的事

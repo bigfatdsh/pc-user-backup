@@ -895,7 +895,10 @@ test('运行统计持久化：重启后按 profile 恢复数字计数', () => {
     assert.equal(handle.flushStats(), true)
     const file = join(dir, 'exec-optimizer-stats-persist-test.json')
     assert.equal(existsSync(file), true)
-    assert.equal(statSync(file).mode & 0o777, 0o600, '统计文件权限 0600')
+    // Windows 的 POSIX mode 位不表示 ACL；chmod 在这里也不会产生 0600。
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(file).mode & 0o777, 0o600, '统计文件权限 0600')
+    }
     const saved = JSON.parse(readFileSync(file, 'utf8'))
     assert.equal(saved.version, 1)
     assert.equal(saved.stats.jsonCompactions, 7)
