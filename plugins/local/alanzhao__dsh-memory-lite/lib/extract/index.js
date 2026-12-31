@@ -467,6 +467,22 @@ async function settleSummary(store, hooks, path, fallback, verdict, fresh = fals
     await store.markIndexStale(path, fallback);
     return 'stale';
 }
+/**
+ * The extraction model sometimes puts a file path into `topic`
+ * (`g7/foo.md`). Recover the topic directory; the file name still comes from
+ * the title. Anything without a `.md` suffix is left for normalizeTopic.
+ */
+function topicFromModel(raw, namespace) {
+    const trimmed = raw.trim().replace(/^\/+|\/+$/g, '');
+    if (!/\.md$/i.test(trimmed))
+        return raw;
+    const segments = trimmed.split('/');
+    // `g7.md` and `private/health.md` carry the topic in the last segment.
+    if (segments.length === 1 || (segments.length === 2 && segments[0] === namespace)) {
+        return trimmed.replace(/\.md$/i, '');
+    }
+    return segments.slice(0, -1).join('/');
+}
 /** Apply one decision and report how it landed, enforcing trust-boundary rules. */
 export async function applyDecisionDetailed(store, decision, hooks = {}) {
     if (decision.kind === 'skip')
@@ -476,7 +492,7 @@ export async function applyDecisionDetailed(store, decision, hooks = {}) {
     let path;
     let title;
     if (decision.kind === 'create') {
-        let topic = normalizeTopic(decision.topic, ns);
+        let topic = normalizeTopic(topicFromModel(decision.topic, ns), ns);
         // Restricted mode: never allow background extraction to write private/.
         if (trust.restricted && isPrivatePath(topic, ns)) {
             return { path: undefined, applied: 'skip' };

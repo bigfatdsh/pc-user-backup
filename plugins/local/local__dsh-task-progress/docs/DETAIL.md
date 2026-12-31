@@ -92,7 +92,7 @@ n=3/5/10/20，每层 5 个种子 × 240 次）实测约 **80%–85%**（不同�
 
 ## 兼容
 
-DeepSeek Harness `>=0.3.0-rc.2 <0.4.0`（`tools/dsh-contract.mjs` 直接读取已安装
+DeepSeek Harness `^0.3.0-rc.2 || ^0.4.0-rc.1`（`tools/dsh-contract.mjs` 直接读取已安装
 `app.asar` 源码核对槽位、`todos` 投影、`sessionStatus` Map、`displayReason` 对象、
 `useSessionStatus` 注入、`awaitingFirstTurn` 语义、locale `resolveText`、`turn/start` /
 `turn/end` 事件、`TurnEndReason` 扩展 kind、`SessionSnapshot.subagent`、`SessionOrigin`、

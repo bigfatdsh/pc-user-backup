@@ -627,7 +627,9 @@ test('统计持久化：重启后按 profile 恢复会话计数（仅计数与�
     }
     const file = join(dir, 'tto', 'stats-persist-test.json');
     assert.equal(existsSync(file), true);
-    assert.equal(statSync(file).mode & 0o777, 0o600, '统计文件权限 0600');
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(file).mode & 0o777, 0o600, '统计文件权限 0600');
+    }
     const saved = JSON.parse(readFileSync(file, 'utf8'));
     assert.equal(saved.version, 1);
     assert.equal(saved.sessions.length, 1);

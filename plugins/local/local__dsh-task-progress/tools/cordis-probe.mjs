@@ -44,12 +44,13 @@ function defaultAsar() {
 
 function openAsar(archive) {
   const fd = openSync(archive, 'r')
-  const sizeBuf = Buffer.alloc(8)
-  readSync(fd, sizeBuf, 0, 8, 0)
+  const sizeBuf = Buffer.alloc(16)
+  if (readSync(fd, sizeBuf, 0, 16, 0) < 16) throw new Error('app.asar header is truncated')
   const headerSize = sizeBuf.readUInt32LE(4)
-  const jsonBuf = Buffer.alloc(headerSize - 8)
-  readSync(fd, jsonBuf, 0, jsonBuf.length, 16)
-  const header = JSON.parse(jsonBuf.toString('utf8'))
+  const pickle = Buffer.alloc(headerSize)
+  if (readSync(fd, pickle, 0, headerSize, 8) < headerSize) throw new Error('app.asar header is truncated')
+  const jsonLength = pickle.readUInt32LE(4)
+  const header = JSON.parse(pickle.subarray(8, 8 + jsonLength).toString('utf8'))
   return { fd, header, base: 8 + headerSize }
 }
 

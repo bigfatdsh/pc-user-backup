@@ -2,7 +2,7 @@
   "meta": {
     "package": "dsh-exec-optimizer",
     "version": "2.2.0",
-    "generatedAt": "2026-12-15T13:49:12.976Z",
+    "generatedAt": "2026-12-31T15:28:53.213Z",
     "node": "v24.22.3",
     "corpus": "本插件自身的 package.json / lib 源文件 + 真实形状的合成 JSON/文本（不读用户日志、不访问网络）",
     "note": "measured = 实测（跑本仓库发布的纯函数/插件）；computed = 带假设的推算（见 assumptions）；assumed = 2.0.0 历史基线值（无法在本仓库重跑）；token 口径同 dsh-token-meter"
@@ -35,19 +35,19 @@
     {
       "feature": "JSON 压缩",
       "metric": "工具结果语料（16 条，8 条被压缩）",
-      "before": 108667,
-      "after": 93962,
+      "before": 108674,
+      "after": 93969,
       "saved": 14705,
       "savedPct": 13.5,
       "unit": "chars",
       "kind": "measured",
-      "note": "估算 token 27237 → 23561（省 3676）"
+      "note": "估算 token 27239 → 23563（省 3676）"
     },
     {
       "feature": "JSON 压缩",
       "metric": "估算 token（宿主口径，每块 +4）",
-      "before": 27237,
-      "after": 23561,
+      "before": 27239,
+      "after": 23563,
       "saved": 3676,
       "savedPct": 13.5,
       "unit": "token",
@@ -57,8 +57,8 @@
     {
       "feature": "JSON 压缩",
       "metric": "整块 JSON 子集（10 条，含已压缩/过短/已 minified）",
-      "before": 54866,
-      "after": 40161,
+      "before": 54873,
+      "after": 40168,
       "saved": 14705,
       "savedPct": 26.8,
       "unit": "chars",
@@ -347,11 +347,11 @@
         "name": "read-json-package",
         "tool": "read",
         "category": "whole-json",
-        "beforeChars": 1395,
-        "afterChars": 1104,
+        "beforeChars": 1402,
+        "afterChars": 1111,
         "savedChars": 291,
-        "beforeTokens": 353,
-        "afterTokens": 280,
+        "beforeTokens": 355,
+        "afterTokens": 282,
         "savedTokens": 73,
         "changed": true,
         "lossless": true
@@ -555,10 +555,10 @@
     "jsonSummary": {
       "count": 16,
       "compressed": 8,
-      "beforeChars": 108667,
-      "afterChars": 93962,
-      "beforeTokens": 27237,
-      "afterTokens": 23561
+      "beforeChars": 108674,
+      "afterChars": 93969,
+      "beforeTokens": 27239,
+      "afterTokens": 23563
     },
     "parallel": {
       "hits": 2,

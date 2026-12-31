@@ -33,7 +33,7 @@ Windows 上的工具名差异（`pwsh` vs `bash`）不影响任何行为。
 | Node 内置模块 | 仅 `node:crypto`（`content.js` 内动态 import，用于 SHA-256） |
 | 第三方依赖 | **零**（配置校验自实现 Standard Schema；不再动态加载 `zod`） |
 | `package.json` 的 `os` / `cpu` | 未声明（不限制平台） |
-| `engines` | `dsh: ">=0.3.0-rc.2 <0.4.0"`（不限制 OS） |
+| `engines` | `dsh: "^0.3.0-rc.2 \|\| ^0.4.0-rc.1"`（不限制 OS） |
 
 插件不读文件、不碰路径、不 spawn 进程，只做内容变换、事件跟踪与点击反馈。
 

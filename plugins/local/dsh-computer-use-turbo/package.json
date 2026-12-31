@@ -15,7 +15,7 @@
   ],
   "license": "MIT",
   "engines": {
-    "dsh": ">=0.3.0-rc.2 <0.4.0"
+    "dsh": "^0.3.0-rc.2 || ^0.4.0-rc.1"
   },
   "main": "lib/index.js",
   "exports": {

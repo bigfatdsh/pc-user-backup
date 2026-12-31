@@ -238,8 +238,10 @@ test('spill 安全：独立目录、sentinel、权限、命名过滤、原子写
     assert.ok(typeof path === 'string' && existsSync(path));
     assert.equal(store.pathFor('hello\nworld'), path, '内容寻址路径可预检');
     assert.equal(dirname(path), join(dir, 'spill'));
-    assert.equal(statSync(join(dir, 'spill')).mode & 0o777, 0o700);
-    assert.equal(statSync(path).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(join(dir, 'spill')).mode & 0o777, 0o700);
+      assert.equal(statSync(path).mode & 0o777, 0o600);
+    }
     assert.equal(readFileSync(path, 'utf8'), 'hello\nworld');
     assert.equal(readFileSync(foreignRoot, 'utf8'), 'keep');
     assert.ok(existsSync(join(dir, 'spill', '.dsh-tto-spill')), '必须有归属 sentinel');
@@ -297,12 +299,23 @@ test('spill 安全：拒绝符号链接、未认证目录与篡改 sentinel；TT
 
     // 符号链接：sweep 跳过受管名字的符号链接，绝不删目标文件
     const link = join(storeDir, '1111111111111111.txt');
-    symlinkSync(outside, link);
-    // record 的目标被换成符号链接时拒绝写
-    const targetPath = store.pathFor('evil');
-    symlinkSync(outside, targetPath);
-    assert.equal(store.record('evil'), null);
-    assert.equal(readFileSync(outside, 'utf8'), 'outside');
+    let canCreateSymlink = true;
+    try {
+      symlinkSync(outside, link);
+    } catch (error) {
+      if (process.platform === 'win32' && (error.code === 'EPERM' || error.code === 'EACCES')) {
+        canCreateSymlink = false;
+      } else {
+        throw error
+      }
+    }
+    if (canCreateSymlink) {
+      // record 的目标被换成符号链接时拒绝写
+      const targetPath = store.pathFor('evil');
+      symlinkSync(outside, targetPath);
+      assert.equal(store.record('evil'), null);
+      assert.equal(readFileSync(outside, 'utf8'), 'outside');
+    }
 
     // 间隔未到不清理；到期后首写触发清理
     const oldFile = join(storeDir, '2222222222222222.txt');
@@ -317,8 +330,10 @@ test('spill 安全：拒绝符号链接、未认证目录与篡改 sentinel；TT
     const third = store.record('third');
     assert.ok(third);
     assert.equal(existsSync(oldFile), false, '间隔清理应删掉过期受管文件');
-    assert.equal(existsSync(outside), true, '符号链接指向的目标绝不能删除');
-    assert.equal(existsSync(link), true, '符号链接本身也不该被当成普通文件处理');
+    if (canCreateSymlink) {
+      assert.equal(existsSync(outside), true, '符号链接指向的目标绝不能删除');
+      assert.equal(existsSync(link), true, '符号链接本身也不该被当成普通文件处理');
+    }
 
     // 总量上限按最旧优先清理
     const capDir = join(dir, 'cap');

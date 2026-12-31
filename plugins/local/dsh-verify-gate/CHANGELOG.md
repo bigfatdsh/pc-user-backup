@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.1 — 2026-12-28
+
+- DSH 0.4 compatibility: `engines.dsh` now accepts both lines, `^0.3.0-rc.1 || ^0.4.0-rc.1`; previously `^0.3.0-rc.1` expanded to `<0.4.0-0` and DSH 0.4.0-rc.1 refused the bundle at launch.
+- Checked against the 0.4.0-rc.1 upgrade guides: the events and services this plugin uses (`agent/turn-stopping`, `tools/pre-execute`/`tools/post-execute`, `fs/*-intent`, `session/event`, `workingDirectory.get(session)`, `sessionProjections.register`, `systemPrompt`, `commands`) keep their contracts, and `ctx.on(..., { prepend: true })` already uses the new `EventOptions` object form. No runtime behavior change.
+
 ## 2.0.0 — 2026-12-14
 
 - Client UI: bundle now ships a `client.js` half and a `dsh.client` manifest. A compact status row in `conversation.composer.dock` shows the current turn's latest verification (passed / failed / not run, counts, source, attempt, time) and expands to list failed and skipped check names.

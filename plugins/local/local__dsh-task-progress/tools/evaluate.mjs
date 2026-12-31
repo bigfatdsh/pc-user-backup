@@ -106,7 +106,7 @@ const turnProjection = (running, endedCount, lastKind) => ({
 })
 
 /* Static contract ------------------------------------------------------- */
-check('installed DSH 0.3.0-rc.2 client/host sources match the required contract', () => {
+check('installed DSH 0.4.0-rc.2 client/host sources match the required contract', () => {
   const result = verifyDshContract()
   assert.ok(result.checks.length >= 40, `only ${result.checks.length} contract checks ran`)
 })
@@ -115,7 +115,7 @@ check('package.json metadata and version 0.6.1', () => {
   assert.equal(PKG.name, '@local/dsh-task-progress')
   assert.equal(PKG.version, '0.6.1')
   assert.equal(PKG.type, 'module')
-  assert.equal(PKG.engines?.dsh, '>=0.3.0-rc.2 <0.4.0')
+  assert.equal(PKG.engines?.dsh, '^0.3.0-rc.2 || ^0.4.0-rc.1')
   assert.equal(PKG.scripts?.test, 'node --test "test/*.test.mjs"')
   assert.equal(PKG.scripts?.verify, 'node tools/evaluate.mjs')
   assert.equal(PKG.dsh?.bundle?.patch, './cordis.patch.yml')
@@ -123,7 +123,7 @@ check('package.json metadata and version 0.6.1', () => {
   assert.equal(PKG.dsh?.client?.immediately, true)
 })
 
-check('client module and host projection declare the 0.3.0-rc.2 contract services', () => {
+check('client module and host projection declare the 0.4.0-rc.2 contract services', () => {
   const entry = loadModule()
   assert.equal(entry.id, PKG.name)
   const module = entry.factory(() => ({
